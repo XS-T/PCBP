@@ -55,3 +55,42 @@ def synthetic_bars(
         bars.append(Bar(ts=t, open=o, high=h, low=l, close=price, volume=v))
         t += interval_seconds
     return bars
+
+
+def next_synthetic_bar(symbol: str, window: list[Bar]) -> Bar:
+    """Deterministically extend a bar window by one bar (for loop mode).
+
+    Uses a hash of (symbol, last timestamp) as the RNG seed so the same
+    market state always produces the same next bar — reproducible and
+    stateless across restarts.
+    """
+    return next_synthetic_bars(symbol, window, 1)[0]
+
+
+def next_synthetic_bars(symbol: str, window: list[Bar], k: int = 1) -> list[Bar]:
+    """Extend a window by k deterministic bars (mimics a history poll)."""
+    import zlib
+
+    out: list[Bar] = []
+    if not window:
+        seed = zlib.crc32(symbol.encode("utf-8"))
+        rng = np.random.default_rng(seed)
+        price = 50_000.0 if "BTC" in symbol.upper() else 3_000.0
+        t = 1_700_000_000.0
+    else:
+        last = window[-1]
+        seed = zlib.crc32(f"{symbol}:{int(last.ts)}".encode("utf-8"))
+        rng = np.random.default_rng(seed)
+        price = last.close
+        t = last.ts + 60.0
+
+    for _ in range(max(1, k)):
+        ret = float(rng.normal(0.0, 0.0015))
+        price = max(price * math.exp(ret), 1e-6)
+        o = price * math.exp(-ret / 2)
+        h = max(price, o) * (1 + abs(float(rng.normal(0, 0.0004))))
+        l = min(price, o) * (1 - abs(float(rng.normal(0, 0.0004))))
+        v = float(max(rng.lognormal(10, 0.5), 1.0))
+        out.append(Bar(ts=t, open=o, high=h, low=l, close=price, volume=v))
+        t += 60.0
+    return out
