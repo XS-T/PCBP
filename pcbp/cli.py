@@ -1,0 +1,208 @@
+"""PCBP command-line interface.
+
+Usage:
+  python -m pcbp run            --config config.yaml [--max-bars N] [--live-ack]
+  python -m pcbp backtest       --bars 2000 --seed 42
+  python -m pcbp accuracy       --report data/
+  python -m pcbp live-check     --i-understand-live-risk   (explains interlocks)
+  python -m pcbp reset-kill     (reset drawdown kill switch)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+from .config import LIVE_ACK_MARKER, BotConfig, TradingMode, TradingModeError
+from .engine import TradingEngine
+from .features import Bar
+from .glm import GLMAdvice, GLMClient
+from .paper import PaperBroker
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    cfg = BotConfig.load(args.config)
+    mode = cfg.require_mode(cli_ack=args.i_understand_live_risk)
+    print(f"[pcbp] mode={mode} symbols={cfg.symbols}")
+
+    glm: GLMClient | None = None
+    if cfg.glm.enabled:
+        import os
+
+        key = os.environ.get(cfg.glm.api_key_env, "")
+        glm = GLMClient(
+            api_key=key,
+            base_url=cfg.glm.base_url,
+            model=cfg.glm.model,
+            timeout_seconds=cfg.glm.timeout_seconds,
+            max_tokens=cfg.glm.max_tokens,
+        )
+        print(f"[pcbp] GLM assist enabled (available={glm.available})")
+
+    broker: object
+    if mode == TradingMode.PAPER and args.offline:
+        broker = PaperBroker()
+        print("[pcbp] using offline paper simulator (no Alpaca keys needed)")
+    else:
+        from .alpaca import AlpacaClient  # noqa: F811  local import keeps optional
+
+        broker = AlpacaClient(cfg, mode=mode)
+
+    engine = TradingEngine(cfg, broker, glm_client=glm)
+    print(f"[pcbp] engine ready: {len(engine.models)} model(s) loaded from memory")
+
+    from .synth import synthetic_bars
+
+    if isinstance(broker, PaperBroker):
+        bars_fed = 0
+        import zlib
+
+        for sym in cfg.symbols:
+            seed = zlib.crc32(sym.encode("utf-8")) % 10_000  # stable across processes
+            for bar in synthetic_bars(n=args.max_bars or 500, seed=seed):
+                broker.mark_price(sym, bar.close)
+                engine.on_bar(sym, bar)
+                bars_fed += 1
+    else:
+        # live/paper Alpaca feed: pull history, then process bar by bar
+        from .alpaca import AlpacaClient
+
+        assert isinstance(broker, AlpacaClient)
+        bars_fed = 0
+        timeframe_map = {"1Min": "1Min", "5Min": "5Min", "15Min": "15Min", "1Hour": "1Hour", "1Day": "1Day"}
+        tf = timeframe_map.get(cfg.bar_interval, "1Min")
+        for sym in cfg.symbols:
+            raw = broker.get_bars(sym, timeframe=tf, limit=args.max_bars or 500)
+            bars = [Bar.from_dict(d) for d in raw]
+            bars.sort(key=lambda b: b.ts)
+            print(f"[pcbp] {sym}: fetched {len(bars)} bars from Alpaca")
+            for bar in bars:
+                engine.on_bar(sym, bar)
+                bars_fed += 1
+    print(f"[pcbp] processed {bars_fed} bars total")
+    report = engine.accuracy_report()
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def _cmd_backtest(args: argparse.Namespace) -> int:
+    from .synth import synthetic_bars
+
+    cfg = BotConfig.load(args.config)
+    broker = PaperBroker(starting_cash=100_000.0)
+    engine = TradingEngine(cfg, broker, glm_client=None)
+    print(
+        f"[pcbp] backtest bars={args.bars} seed={args.seed} symbols={cfg.symbols} "
+        f"starting cash 100000.00"
+    )
+    t0 = time.time()
+    for sym in cfg.symbols:
+        for bar in synthetic_bars(n=args.bars, seed=args.seed):
+            broker.mark_price(sym, bar.close)
+            engine.on_bar(sym, bar)
+    dt = time.time() - t0
+    acct = broker.get_account()
+    report = engine.accuracy_report()
+    print(
+        f"[pcbp] done in {dt:.2f}s | final equity {acct.equity:,.2f} "
+        f"(start 100,000.00) | trades {report['trades']} | vetoed {report['vetoed']} "
+        f"| learning updates {report['learning_updates']}"
+    )
+    print(
+        f"[pcbp] directional accuracy {report['aggregate_directional_accuracy']:.2%} "
+        f"(target {report['target']:.0%}, met={report['meets_target']})"
+    )
+    if args.json:
+        print(json.dumps(report, indent=2))
+    return 0
+
+
+def _cmd_accuracy(args: argparse.Namespace) -> int:
+    cfg = BotConfig.load(args.config)
+    engine = TradingEngine(cfg, PaperBroker())
+    report = engine.accuracy_report()
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def _cmd_live_check(args: argparse.Namespace) -> int:
+    cfg = BotConfig.load(args.config)
+    ok, missing = cfg.live_interlocks_satisfied(cli_ack=args.i_understand_live_risk)
+    print(f"requested mode: {cfg.trading_mode}")
+    print(f"live interlocks satisfied: {ok}")
+    for m in missing:
+        print(f"  - missing: {m}")
+    print(
+        "\nLIVE trading requires ALL of:\n"
+        "  1. config: trading_mode: live\n"
+        "  2. env:    PCBP_ALLOW_LIVE=yes\n"
+        "  3. CLI:    --i-understand-live-risk\n"
+        f"  4. file:   <data_dir>/LIVE_RISK_ACKNOWLEDGED containing '{LIVE_ACK_MARKER}'\n"
+        "Without ALL four, PCBP runs in PAPER mode. This is intentional."
+    )
+    return 0 if ok else 1
+
+
+def _cmd_reset_kill(args: argparse.Namespace) -> int:
+    from .risk import RiskGate
+
+    cfg = BotConfig.load(args.config)
+    gate = RiskGate(cfg)
+    gate.reset_kill_switch()
+    print("[pcbp] kill switch reset (fresh RiskGate state; persisted on next save)")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="pcbp", description="PCBP crypto bot")
+    p.add_argument("--version", action="version", version=f"pcbp {__version__}")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    run_p = sub.add_parser("run", help="run the bot loop (paper default)")
+    run_p.add_argument("--config", default="config.yaml")
+    run_p.add_argument("--max-bars", type=int, default=None)
+    run_p.add_argument("--offline", action="store_true", help="use PaperBroker simulator")
+    run_p.add_argument("--i-understand-live-risk", action="store_true")
+    run_p.set_defaults(func=_cmd_run)
+
+    bt = sub.add_parser("backtest", help="offline seeded backtest on synthetic bars")
+    bt.add_argument("--config", default="config.yaml")
+    bt.add_argument("--bars", type=int, default=2000)
+    bt.add_argument("--seed", type=int, default=42)
+    bt.add_argument("--json", action="store_true")
+    bt.set_defaults(func=_cmd_backtest)
+
+    acc = sub.add_parser("accuracy", help="print current model accuracy report")
+    acc.add_argument("--config", default="config.yaml")
+    acc.set_defaults(func=_cmd_accuracy)
+
+    lc = sub.add_parser("live-check", help="show live-trading interlock status")
+    lc.add_argument("--config", default="config.yaml")
+    lc.add_argument("--i-understand-live-risk", action="store_true")
+    lc.set_defaults(func=_cmd_live_check)
+
+    rk = sub.add_parser("reset-kill", help="reset drawdown kill switch")
+    rk.add_argument("--config", default="config.yaml")
+    rk.set_defaults(func=_cmd_reset_kill)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except TradingModeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except FileNotFoundError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,41 @@
+# PCBP configuration — PAPER MODE by default.
+# Live trading requires ALL interlocks (see README); do not remove them.
+
+trading_mode: paper
+symbols:
+  - BTC/USD
+  - ETH/USD
+bar_interval: 1Min
+poll_seconds: 60
+
+# Alpaca paper credentials come from env (never store here):
+#   ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY
+alpaca_paper_url: https://paper-api.alpaca.markets
+alpaca_live_url: https://api.alpaca.markets
+alpaca_data_url: https://data.alpaca.markets
+
+# learning
+learning_rate: 0.02
+learning_rate_decay: 0.9995
+horizon_bars: 5
+l2_reg: 0.0001
+confidence_threshold: 0.0012
+accuracy_target: 0.95
+
+# risk
+max_position_fraction: 0.10
+max_drawdown_fraction: 0.20
+max_open_positions: 3
+min_equity: 100.0
+
+# storage
+data_dir: data
+
+# optional Z.AI GLM assist — off by default, bot learns without it
+glm:
+  enabled: false
+  api_key_env: ZAI_API_KEY
+  base_url: https://api.z.ai/api/paas/v4
+  model: glm-5.3
+  timeout_seconds: 30
+  max_tokens: 1024

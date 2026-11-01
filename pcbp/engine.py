@@ -1,0 +1,280 @@
+"""Trading engine: the bot's decision loop.
+
+Per symbol:
+  1. maintain a rolling window of bars (memory-persisted)
+  2. build features, predict next-horizon return with the online model
+  3. pass the intention through the risk gate
+  4. execute via the broker (paper or Alpaca paper)
+  5. when the horizon matures, compare prediction vs actual and LEARN
+
+Learning never depends on GLM assist. GLM only proposes bounded
+hyperparameter tweaks which are clamped and applied at safe intervals.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+import numpy as np
+
+from .config import BotConfig, TradingMode
+from .features import Bar, build_features
+from .memory import Memory
+from .model import OnlineModel
+from .risk import RiskGate, TradeIntention
+
+
+class BrokerProto(Protocol):
+    def get_account(self) -> Any: ...
+    def submit_order(self, symbol: str, qty: float, side: str, *args: Any, **kw: Any) -> dict: ...
+    def close_position(self, symbol: str) -> dict: ...
+
+
+@dataclass
+class PendingPrediction:
+    symbol: str
+    ts: float
+    features: list[float]
+    predicted_return: float
+    price_at_predict: float
+    matures_at: float
+    horizon_bars: int
+
+
+@dataclass
+class EngineStats:
+    iterations: int = 0
+    trades: int = 0
+    learning_updates: int = 0
+    vetoed: int = 0
+    last_action: str = "startup"
+
+
+class TradingEngine:
+    def __init__(
+        self,
+        config: BotConfig,
+        broker: BrokerProto,
+        glm_client: Any | None = None,
+        now: float | None = None,
+    ) -> None:
+        self.cfg = config
+        self.broker = broker
+        self.glm = glm_client
+        self.risk = RiskGate(config)
+        self.now = now if now is not None else time.time()
+        self.stats = EngineStats()
+        self.pending: list[PendingPrediction] = []
+
+        self.memories: dict[str, Memory] = {}
+        self.models: dict[str, OnlineModel] = {}
+        self.windows: dict[str, list[Bar]] = {}
+        for sym in config.symbols:
+            mem = Memory(config.data_dir, sym)
+            self.memories[sym] = mem
+            model = mem.load_model()
+            if model is None:
+                model = OnlineModel(
+                    learning_rate=config.learning_rate,
+                    lr_decay=config.learning_rate_decay,
+                    l2_reg=config.l2_reg,
+                )
+            self.models[sym] = model
+            self.windows[sym] = [Bar.from_dict(d) for d in mem.load_window()]
+
+    # ------------------------------------------------------------------
+    def on_bar(self, symbol: str, bar: Bar) -> dict[str, Any]:
+        """Process one incoming bar: learn from matured predictions, then act."""
+        self.stats.iterations += 1
+        window = self.windows.setdefault(symbol, [])
+        window.append(bar)
+        if len(window) > 600:
+            del window[: len(window) - 600]
+
+        events: list[str] = []
+
+        # 1) learn from matured predictions
+        matured = self._mature_predictions(symbol, bar)
+        for _ in matured:
+            self.stats.learning_updates += 1
+            events.append("learn")
+
+        # 2) predict + act
+        action = self._predict_and_trade(symbol, bar)
+        events.append(action["action"])
+
+        # 3) persist memory
+        mem = self.memories[symbol]
+        mem.save_window([b.__dict__ for b in window])
+        mem.save_model(self.models[symbol])
+
+        self.stats.last_action = action["action"]
+        return {"symbol": symbol, "events": events, **action}
+
+    # ------------------------------------------------------------------
+    def _mature_predictions(self, symbol: str, bar: Bar) -> list[dict]:
+        model = self.models[symbol]
+        out: list[dict] = []
+        keep: list[PendingPrediction] = []
+        for p in self.pending:
+            if p.symbol == symbol and bar.ts >= p.matures_at:
+                actual = math.log(max(bar.close, 1e-12) / max(p.price_at_predict, 1e-12))
+                res = model.update(np.array(p.features), actual)
+                out.append({**res, "symbol": symbol})
+            else:
+                keep.append(p)
+        self.pending = keep
+        return out
+
+    # ------------------------------------------------------------------
+    def _predict_and_trade(self, symbol: str, bar: Bar) -> dict[str, Any]:
+        model = self.models[symbol]
+        window = self.windows[symbol]
+        feats = build_features(window)
+        if feats is None:
+            return {"action": "warmup", "predicted_return": 0.0}
+
+        pred = model.predict(feats)
+        horizon_seconds = self._horizon_seconds()
+        self.pending.append(
+            PendingPrediction(
+                symbol=symbol,
+                ts=bar.ts,
+                features=feats.tolist(),
+                predicted_return=pred,
+                price_at_predict=bar.close,
+                matures_at=bar.ts + horizon_seconds * self.cfg.horizon_bars,
+                horizon_bars=self.cfg.horizon_bars,
+            )
+        )
+
+        try:
+            acct = self.broker.get_account()
+        except Exception:
+            acct = None
+        if acct is None:
+            return {"action": "no_account", "predicted_return": pred}
+
+        self.risk.observe_equity(acct.equity)
+        position = acct.position(symbol)
+        open_positions = sum(1 for q in acct.positions.values() if q > 1e-9)
+
+        qty, side = self._decide(symbol, pred, acct.equity, position, bar.close, open_positions)
+        if side is None:
+            return {"action": "hold", "predicted_return": pred}
+
+        intention = TradeIntention(
+            symbol=symbol,
+            side=side,
+            qty=qty,
+            price=bar.close,
+            predicted_return=pred,
+            confidence=abs(pred),
+        )
+        verdict = self.risk.evaluate(intention, acct.equity, position, open_positions)
+        if not verdict.allowed:
+            self.stats.vetoed += 1
+            self.memories[symbol].append_journal(
+                {
+                    "type": "veto",
+                    "symbol": symbol,
+                    "predicted_return": pred,
+                    "reasons": verdict.reasons,
+                }
+            )
+            return {
+                "action": "vetoed",
+                "predicted_return": pred,
+                "reasons": verdict.reasons,
+            }
+
+        order = self.broker.submit_order(symbol, qty, side)
+        self.stats.trades += 1
+        self.memories[symbol].append_journal(
+            {
+                "type": "trade",
+                "symbol": symbol,
+                "side": side,
+                "qty": qty,
+                "price": bar.close,
+                "predicted_return": pred,
+                "mode": getattr(acct, "mode", "paper"),
+            }
+        )
+        return {"action": f"{side}", "qty": qty, "predicted_return": pred, "order": order}
+
+    # ------------------------------------------------------------------
+    def _decide(
+        self,
+        symbol: str,
+        pred: float,
+        equity: float,
+        position: float,
+        price: float,
+        open_positions: int,
+    ) -> tuple[float, "str | None"]:
+        """Position sizing + direction from the prediction."""
+        cfg = self.cfg
+        if abs(pred) < cfg.confidence_threshold:
+            return 0.0, None
+        budget = equity * cfg.max_position_fraction
+        qty = budget / max(price, 1e-9)
+        if pred > 0:
+            if position > 1e-9:
+                return 0.0, None  # already long, hold
+            return qty, "buy"
+        else:
+            if position <= 1e-9:
+                return 0.0, None  # nothing to sell / close
+            return min(position, qty), "sell"
+    # ------------------------------------------------------------------
+    def _horizon_seconds(self) -> float:
+        iv = self.cfg.bar_interval.lower()
+        multipliers = {"1min": 60.0, "5min": 300.0, "15min": 900.0, "1hour": 3600.0, "1day": 86400.0}
+        return multipliers.get(iv, 60.0)
+
+    # ------------------------------------------------------------------
+    def accuracy_report(self) -> dict:
+        per_symbol = {s: m.accuracy_report(self.cfg.accuracy_target) for s, m in self.models.items()}
+        total_hits = sum(r["n_outcomes"] for r in per_symbol.values())
+        agg_acc = (
+            sum(r["directional_accuracy"] * r["n_outcomes"] for r in per_symbol.values()) / total_hits
+            if total_hits
+            else 0.0
+        )
+        return {
+            "aggregate_directional_accuracy": round(agg_acc, 4),
+            "target": self.cfg.accuracy_target,
+            "meets_target": agg_acc >= self.cfg.accuracy_target,
+            "per_symbol": per_symbol,
+            "trades": self.stats.trades,
+            "vetoed": self.stats.vetoed,
+            "learning_updates": self.stats.learning_updates,
+            "kill_switch": self.risk.state.kill_switch,
+        }
+
+    # ------------------------------------------------------------------
+    def apply_glm_advice(self, advice) -> list[str]:
+        """Apply validated+clamped GLM advice to models. Returns notes."""
+        applied: list[str] = []
+        if advice is None or not getattr(advice, "ok", False):
+            return applied
+        if advice.suggested_lr_multiplier is not None:
+            for m in self.models.values():
+                m.lr = float(np.clip(m.lr * advice.suggested_lr_multiplier, 1e-5, 0.2))
+            applied.append(f"lr x{advice.suggested_lr_multiplier}")
+        if advice.suggested_l2 is not None:
+            for m in self.models.values():
+                m.l2_reg = float(np.clip(advice.suggested_l2, 1e-6, 1e-1))
+            applied.append(f"l2={advice.suggested_l2}")
+        if advice.suggested_confidence_threshold is not None:
+            self.cfg.confidence_threshold = float(
+                np.clip(advice.suggested_confidence_threshold, 5e-4, 1e-2)
+            )
+            applied.append(f"conf_thresh={advice.suggested_confidence_threshold}")
+        if advice.regime:
+            applied.append(f"regime={advice.regime}")
+        return applied

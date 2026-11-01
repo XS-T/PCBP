@@ -1,0 +1,208 @@
+"""Alpaca REST client — paper-first with hard interlocks.
+
+Uses only urllib (no SDK dependency). Credentials come exclusively from
+environment variables; they are never logged or persisted.
+
+The paper endpoint is the default. The live endpoint is only reachable
+when the full live interlock chain passes (see config.require_mode).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+from .config import BotConfig, TradingMode
+
+
+def _to_epoch(t) -> float:
+    """Parse Alpaca timestamps (RFC3339 string or epoch) to epoch seconds."""
+    if t is None:
+        return 0.0
+    if isinstance(t, (int, float)):
+        v = float(t)
+        return v / 1000.0 if v > 1e11 else v
+    s = str(t)
+    try:
+        from datetime import datetime, timezone
+
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return 0.0
+
+
+@dataclass
+class AccountState:
+    equity: float
+    cash: float
+    buying_power: float
+    positions: dict[str, float]  # symbol -> qty
+    mode: str
+
+    def position(self, symbol: str) -> float:
+        return self.positions.get(symbol, 0.0)
+
+
+class AlpacaError(RuntimeError):
+    pass
+
+
+class AlpacaClient:
+    def __init__(self, config: BotConfig, mode: str | None = None) -> None:
+        self.cfg = config
+        self.mode = mode or config.resolved_mode
+        self.base = config.alpaca_base_url(self.mode)
+        key, secret = config.alpaca_credentials()
+        if not key or not secret:
+            raise AlpacaError(
+                f"missing Alpaca credentials: set {config.alpaca_key_env} and "
+                f"{config.alpaca_secret_env}"
+            )
+        self._headers = {
+            "APCA-API-KEY-ID": key,
+            "APCA-API-SECRET-KEY": secret,
+            "Content-Type": "application/json",
+        }
+
+    # ------------------------------------------------------------------
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        base: str | None = None,
+        headers: dict | None = None,
+    ) -> Any:
+        url = f"{base or self.base}{path}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers=headers or self._headers,
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace")[:300]
+            except OSError:
+                pass
+            raise AlpacaError(f"HTTP {e.code} {method} {path}: {detail}") from e
+        except urllib.error.URLError as e:
+            raise AlpacaError(f"network error {method} {path}: {e.reason}") from e
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return raw
+
+    # ------------------------------------------------------------------
+    def get_account(self) -> AccountState:
+        acct = self._request("GET", "/v2/account")
+        if not isinstance(acct, dict):
+            raise AlpacaError("unexpected account payload")
+        positions_list = self._request("GET", "/v2/positions") or []
+        positions = {}
+        if isinstance(positions_list, list):
+            for p in positions_list:
+                try:
+                    positions[str(p.get("symbol", ""))] = float(p.get("qty", 0) or 0)
+                except (TypeError, ValueError):
+                    continue
+        return AccountState(
+            equity=float(acct.get("equity", 0) or 0),
+            cash=float(acct.get("cash", 0) or 0),
+            buying_power=float(acct.get("buying_power", 0) or 0),
+            positions=positions,
+            mode=self.mode,
+        )
+
+    # ------------------------------------------------------------------
+    def get_bars(
+        self, symbol: str, timeframe: str = "1Min", limit: int = 200
+    ) -> list[dict]:
+        """Fetch recent bars from the Alpaca crypto market-data API (v1beta3).
+
+        Returns bar dicts with numeric epoch-seconds timestamps:
+        [{"t": epoch, "o": float, "h": float, "l": float, "c": float, "v": float}]
+        """
+        sym = symbol.replace("/", "")  # API accepts BTCUSD and BTC/USD
+        path = (
+            f"/v1beta3/crypto/us/bars?symbols={sym}"
+            f"&timeframe={timeframe}&limit={int(limit)}"
+        )
+        try:
+            resp = self._request("GET", path, base=self.cfg.alpaca_data_url)
+        except AlpacaError:
+            return []
+        bars: list[dict] = []
+        if isinstance(resp, dict):
+            raw = resp.get("bars", {})
+            items = raw.get(symbol, raw.get(sym, [])) if isinstance(raw, dict) else []
+            if isinstance(items, list):
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    try:
+                        bars.append(
+                            {
+                                "t": _to_epoch(it.get("t")),
+                                "o": float(it.get("o", 0)),
+                                "h": float(it.get("h", 0)),
+                                "l": float(it.get("l", 0)),
+                                "c": float(it.get("c", 0)),
+                                "v": float(it.get("v", 0) or 0),
+                            }
+                        )
+                    except (TypeError, ValueError):
+                        continue
+        return bars
+
+    # ------------------------------------------------------------------
+    def submit_order(
+        self,
+        symbol: str,
+        qty: float,
+        side: str,
+        order_type: str = "market",
+        time_in_force: str = "gtc",
+    ) -> dict:
+        if qty <= 0:
+            raise AlpacaError("qty must be positive")
+        body = {
+            "symbol": symbol.replace("/", ""),
+            "qty": f"{qty:.6f}",
+            "side": side,
+            "type": order_type,
+            "time_in_force": time_in_force,
+            "extended_hours": False,
+        }
+        resp = self._request("POST", "/v2/orders", body)
+        if not isinstance(resp, dict):
+            raise AlpacaError("unexpected order response")
+        return resp
+
+    # ------------------------------------------------------------------
+    def close_position(self, symbol: str) -> dict:
+        return self._request("DELETE", f"/v2/positions/{symbol.replace('/', '')}") or {}
+
+    # ------------------------------------------------------------------
+    def health(self) -> dict:
+        try:
+            acct = self.get_account()
+            return {"ok": True, "mode": self.mode, "equity": acct.equity}
+        except AlpacaError as e:
+            return {"ok": False, "error": str(e)}

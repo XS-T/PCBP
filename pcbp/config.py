@@ -1,0 +1,146 @@
+"""Layered configuration with hard safety interlocks.
+
+Trading mode rules:
+- Default mode is PAPER. Always.
+- LIVE requires ALL of:
+  1. config file:  trading_mode: live
+  2. environment:  PCBP_ALLOW_LIVE=yes
+  3. CLI flag:     --i-understand-live-risk
+  4. ack file:     <data_dir>/LIVE_RISK_ACKNOWLEDGED containing "I ACCEPT LIVE TRADING RISK"
+If any interlock is missing, the bot silently falls back to PAPER and logs why.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+LIVE_ACK_MARKER = "I ACCEPT LIVE TRADING RISK"
+
+
+class TradingModeError(RuntimeError):
+    """Raised when live trading is requested without complete acknowledgement."""
+
+
+@dataclass
+class TradingMode:
+    PAPER = "paper"
+    LIVE = "live"
+
+
+@dataclass
+class GLMConfig:
+    enabled: bool = False
+    api_key_env: str = "ZAI_API_KEY"
+    base_url: str = "https://api.z.ai/api/paas/v4"
+    model: str = "glm-5.3"
+    timeout_seconds: float = 30.0
+    max_tokens: int = 1024
+
+
+@dataclass
+class BotConfig:
+    # --- execution ---
+    trading_mode: str = TradingMode.PAPER
+    symbols: list[str] = field(default_factory=lambda: ["BTC/USD", "ETH/USD"])
+    bar_interval: str = "1Min"
+    poll_seconds: float = 60.0
+
+    # --- alpaca ---
+    alpaca_paper_url: str = "https://paper-api.alpaca.markets"
+    alpaca_live_url: str = "https://api.alpaca.markets"
+    alpaca_key_env: str = "ALPACA_API_KEY_ID"
+    alpaca_secret_env: str = "ALPACA_API_SECRET_KEY"
+    alpaca_data_url: str = "https://data.alpaca.markets"
+
+    # --- learning ---
+    learning_rate: float = 0.02
+    learning_rate_decay: float = 0.9995
+    horizon_bars: int = 5
+    l2_reg: float = 1e-4
+    confidence_threshold: float = 0.0012  # min |predicted return| to consider trading
+    accuracy_target: float = 0.95  # the 95% mission gauge
+
+    # --- risk ---
+    max_position_fraction: float = 0.10  # max fraction of equity per symbol
+    max_drawdown_fraction: float = 0.20  # kill-switch
+    max_open_positions: int = 3
+    min_equity: float = 100.0
+
+    # --- paths ---
+    data_dir: str = "data"
+
+    # --- glm assist ---
+    glm: GLMConfig = field(default_factory=GLMConfig)
+
+    # ------------------------------------------------------------------
+    @classmethod
+    def load(cls, path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> "BotConfig":
+        raw: dict[str, Any] = {}
+        if path and Path(path).exists():
+            with open(path, "r", encoding="utf-8") as fh:
+                raw = yaml.safe_load(fh) or {}
+        glm_raw = raw.pop("glm", {}) or {}
+        cfg = cls(**{k: v for k, v in raw.items() if k in cls.__dataclass_fields__ and k != "glm"})
+        for k, v in glm_raw.items():
+            if hasattr(cfg.glm, k):
+                setattr(cfg.glm, k, v)
+        if overrides:
+            for k, v in overrides.items():
+                if k == "glm":
+                    for gk, gv in v.items():
+                        setattr(cfg.glm, gk, gv)
+                elif hasattr(cfg, k):
+                    setattr(cfg, k, v)
+        return cfg
+
+    # ------------------------------------------------------------------
+    @property
+    def resolved_mode(self) -> str:
+        """The mode that will actually run after interlock enforcement."""
+        if self.trading_mode == TradingMode.LIVE and self.live_interlocks_satisfied():
+            return TradingMode.LIVE
+        return TradingMode.PAPER
+
+    def live_interlocks_satisfied(self, cli_ack: bool = False) -> tuple[bool, list[str]]:
+        """Check every live-trading interlock. Returns (ok, missing)."""
+        missing: list[str] = []
+        if self.trading_mode != TradingMode.LIVE:
+            missing.append("config trading_mode != live (this is fine: paper default)")
+            return False, missing
+        if os.environ.get("PCBP_ALLOW_LIVE", "").strip().lower() != "yes":
+            missing.append("env PCBP_ALLOW_LIVE=yes")
+        if not cli_ack:
+            missing.append("CLI flag --i-understand-live-risk")
+        ack = Path(self.data_dir) / "LIVE_RISK_ACKNOWLEDGED"
+        try:
+            if not ack.exists() or LIVE_ACK_MARKER not in ack.read_text(encoding="utf-8"):
+                missing.append(f"ack file {ack} containing '{LIVE_ACK_MARKER}'")
+        except OSError:
+            missing.append(f"ack file {ack} readable")
+        return (len(missing) == 0), missing
+
+    def require_mode(self, cli_ack: bool = False) -> str:
+        """Resolve mode, raising if live was requested but not fully acknowledged."""
+        if self.trading_mode == TradingMode.LIVE:
+            ok, missing = self.live_interlocks_satisfied(cli_ack=cli_ack)
+            if not ok:
+                raise TradingModeError(
+                    "LIVE mode requested but interlocks missing: " + "; ".join(missing)
+                )
+            return TradingMode.LIVE
+        return TradingMode.PAPER
+
+    # ------------------------------------------------------------------
+    def alpaca_base_url(self, mode: str | None = None) -> str:
+        m = mode or self.resolved_mode
+        return self.alpaca_live_url if m == TradingMode.LIVE else self.alpaca_paper_url
+
+    def alpaca_credentials(self) -> tuple[str, str]:
+        key = os.environ.get(self.alpaca_key_env, "")
+        secret = os.environ.get(self.alpaca_secret_env, "")
+        return key, secret
