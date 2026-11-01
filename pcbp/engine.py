@@ -62,6 +62,7 @@ class TradingEngine:
         broker: BrokerProto,
         glm_client: Any | None = None,
         now: float | None = None,
+        persist_interval: int | None = None,
     ) -> None:
         self.cfg = config
         self.broker = broker
@@ -70,6 +71,12 @@ class TradingEngine:
         self.now = now if now is not None else time.time()
         self.stats = EngineStats()
         self.pending: list[PendingPrediction] = []
+        # Persist every N bars instead of every bar. None/1 = every bar
+        # (production default: survive a crash with at most one bar of loss).
+        # Benchmarks set this high: backtests are reproducible from seeds,
+        # so per-bar fsync is pure overhead there.
+        self.persist_interval = max(1, persist_interval) if persist_interval else 1
+        self._persist_counter = 0
 
         self.memories: dict[str, Memory] = {}
         self.models: dict[str, OnlineModel] = {}
@@ -115,12 +122,15 @@ class TradingEngine:
         events.append(action["action"])
 
         # 3) persist memory (model, window, and unmatured predictions)
-        mem = self.memories[symbol]
-        mem.save_window([b.__dict__ for b in window])
-        mem.save_model(self.models[symbol])
-        mem.save_pending(
-            [asdict(p) for p in self.pending if p.symbol == symbol]
-        )
+        self._persist_counter += 1
+        if self._persist_counter >= self.persist_interval:
+            self._persist_counter = 0
+            mem = self.memories[symbol]
+            mem.save_window([b.__dict__ for b in window])
+            mem.save_model(self.models[symbol])
+            mem.save_pending(
+                [asdict(p) for p in self.pending if p.symbol == symbol]
+            )
 
         self.stats.last_action = action["action"]
         return {"symbol": symbol, "events": events, **action}

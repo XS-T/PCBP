@@ -207,6 +207,33 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_bench(args: argparse.Namespace) -> int:
+    """Multi-seed benchmark and/or regime-shift stress with honest numbers."""
+    from .bench import format_bench, format_shift, run_benchmark, run_regime_shift
+
+    seeds = [int(s) for s in args.seeds.split(",") if s.strip()]
+    exit_code = 0
+    if not args.regime_shift_only:
+        result = run_benchmark(n_bars=args.bars, seeds=seeds)
+        print(format_bench(result))
+        if args.json:
+            print(json.dumps(result.to_dict(), indent=2))
+    if args.regime_shift or args.regime_shift_only:
+        for seed in seeds:
+            r = run_regime_shift(seed=seed, pre_bars=args.bars, post_bars=args.bars)
+            print(format_shift(r))
+            if args.json:
+                print(json.dumps(r.__dict__, indent=2))
+            # pass/fail gate: post-shift accuracy must stay above coin flip
+            if r.post_shift_accuracy <= 0.50:
+                print(
+                    f"[pcbp] FAIL: post-shift accuracy {r.post_shift_accuracy:.2%} "
+                    f"at or below coin flip for seed {seed}"
+                )
+                exit_code = 1
+    return exit_code
+
+
 def _cmd_accuracy(args: argparse.Namespace) -> int:
     cfg = BotConfig.load(args.config)
     engine = TradingEngine(cfg, PaperBroker())
@@ -263,6 +290,18 @@ def build_parser() -> argparse.ArgumentParser:
     bt.add_argument("--seed", type=int, default=42)
     bt.add_argument("--json", action="store_true")
     bt.set_defaults(func=_cmd_backtest)
+
+    bp = sub.add_parser(
+        "bench",
+        help="multi-seed accuracy benchmark + regime-shift stress (reproducible)",
+    )
+    bp.add_argument("--config", default="config.yaml")
+    bp.add_argument("--bars", type=int, default=4000, help="bars per seed (and per phase for --shift)")
+    bp.add_argument("--seeds", type=str, default="101,202,303,404,505", help="comma-separated seed list")
+    bp.add_argument("--shift", dest="regime_shift", action="store_true", help="also run regime-shift stress")
+    bp.add_argument("--shift-only", dest="regime_shift_only", action="store_true", help="skip plain benchmark")
+    bp.add_argument("--json", action="store_true")
+    bp.set_defaults(func=_cmd_bench)
 
     acc = sub.add_parser("accuracy", help="print current model accuracy report")
     acc.add_argument("--config", default="config.yaml")
