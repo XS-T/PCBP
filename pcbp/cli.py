@@ -55,10 +55,17 @@ def _cmd_run(args: argparse.Namespace) -> int:
     engine = TradingEngine(cfg, broker, glm_client=glm)
     print(f"[pcbp] engine ready: {len(engine.models)} model(s) loaded from memory")
 
+    if args.loop:
+        return _run_loop(cfg, engine, broker, glm, args)
+    return _run_batch(cfg, engine, broker, args)
+
+
+def _run_batch(cfg, engine, broker, args) -> int:
+    """One-shot: process a finite batch of bars (synthetic or Alpaca history)."""
     from .synth import synthetic_bars
 
+    bars_fed = 0
     if isinstance(broker, PaperBroker):
-        bars_fed = 0
         import zlib
 
         for sym in cfg.symbols:
@@ -68,11 +75,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 engine.on_bar(sym, bar)
                 bars_fed += 1
     else:
-        # live/paper Alpaca feed: pull history, then process bar by bar
         from .alpaca import AlpacaClient
 
         assert isinstance(broker, AlpacaClient)
-        bars_fed = 0
         timeframe_map = {"1Min": "1Min", "5Min": "5Min", "15Min": "15Min", "1Hour": "1Hour", "1Day": "1Day"}
         tf = timeframe_map.get(cfg.bar_interval, "1Min")
         for sym in cfg.symbols:
@@ -84,6 +89,63 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 engine.on_bar(sym, bar)
                 bars_fed += 1
     print(f"[pcbp] processed {bars_fed} bars total")
+    report = engine.accuracy_report()
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def _run_loop(cfg, engine, broker, glm, args) -> int:
+    """Continuous mode: poll every poll_seconds, feed new bars, learn forever.
+
+    Honours --max-iterations (0 = unlimited). Exits cleanly on Ctrl-C,
+    persisting memory so the next run continues where this one stopped.
+    """
+    import time as _time
+
+    from .alpaca import AlpacaClient
+
+    iterations = 0
+    last_ts: dict[str, float] = {s: 0.0 for s in cfg.symbols}
+    print(
+        f"[pcbp] loop mode: poll every {cfg.poll_seconds:.0f}s, "
+        f"max_iterations={args.max_iterations or 'unlimited'} (Ctrl-C to stop)"
+    )
+    try:
+        while args.max_iterations == 0 or iterations < args.max_iterations:
+            for sym in cfg.symbols:
+                try:
+                    if isinstance(broker, AlpacaClient):
+                        raw = broker.get_bars(sym, timeframe=cfg.bar_interval, limit=30)
+                        bars = sorted((Bar.from_dict(d) for d in raw), key=lambda b: b.ts)
+                        new = [b for b in bars if b.ts > last_ts[sym]]
+                    else:
+                        # offline simulator: like a real feed, a poll can return
+                        # a small history when the window is short, else 1 bar
+                        window = engine.windows.get(sym, [])
+                        from .synth import next_synthetic_bars
+
+                        deficit = 40 - len(window)
+                        k = min(deficit, 10) if deficit > 0 else 1
+                        new = next_synthetic_bars(sym, window, k)
+                except Exception as e:  # noqa: BLE001 — loop must survive bad ticks
+                    print(f"[pcbp] {sym}: feed error: {e}")
+                    continue
+                for bar in new:
+                    if isinstance(broker, PaperBroker):
+                        broker.mark_price(sym, bar.close)
+                    engine.on_bar(sym, bar)
+                    last_ts[sym] = bar.ts
+            iterations += 1
+            if engine.stats.iterations % 50 == 0:
+                rep = engine.accuracy_report()
+                print(
+                    f"[pcbp] iter {iterations} | bars {engine.stats.iterations} | "
+                    f"acc {rep['aggregate_directional_accuracy']:.2%} | "
+                    f"trades {rep['trades']} | updates {rep['learning_updates']}"
+                )
+            _time.sleep(cfg.poll_seconds)
+    except KeyboardInterrupt:
+        print("\n[pcbp] interrupted — persisting memory before exit")
     report = engine.accuracy_report()
     print(json.dumps(report, indent=2))
     return 0
@@ -166,6 +228,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--config", default="config.yaml")
     run_p.add_argument("--max-bars", type=int, default=None)
     run_p.add_argument("--offline", action="store_true", help="use PaperBroker simulator")
+    run_p.add_argument("--loop", action="store_true", help="continuous mode: poll forever")
+    run_p.add_argument("--max-iterations", type=int, default=0, help="loop iterations (0=unlimited)")
     run_p.add_argument("--i-understand-live-risk", action="store_true")
     run_p.set_defaults(func=_cmd_run)
 

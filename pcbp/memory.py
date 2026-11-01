@@ -87,6 +87,26 @@ class Memory:
             return []
 
     # ------------------------------------------------------------------
+    # pending (unmatured) predictions — so learning survives restarts
+    # ------------------------------------------------------------------
+    def pending_path(self) -> Path:
+        return self.root / f"pending_{self._symbol_key}.json"
+
+    def save_pending(self, pendings: list[dict]) -> None:
+        self._atomic_write_json(self.pending_path(), {"pending": pendings})
+
+    def load_pending(self) -> list[dict]:
+        p = self.pending_path()
+        if not p.exists():
+            return []
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            out = data.get("pending", [])
+            return out if isinstance(out, list) else []
+        except (OSError, json.JSONDecodeError):
+            return []
+
+    # ------------------------------------------------------------------
     # model checkpoints
     # ------------------------------------------------------------------
     def checkpoint_path(self) -> Path:

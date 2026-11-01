@@ -20,6 +20,8 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from dataclasses import asdict
+
 from .config import BotConfig, TradingMode
 from .features import Bar, build_features
 from .memory import Memory
@@ -84,6 +86,12 @@ class TradingEngine:
                 )
             self.models[sym] = model
             self.windows[sym] = [Bar.from_dict(d) for d in mem.load_window()]
+            # restore unmatured predictions so restarts keep their learning signal
+            for pd in mem.load_pending():
+                try:
+                    self.pending.append(PendingPrediction(**pd))
+                except TypeError:
+                    continue
 
     # ------------------------------------------------------------------
     def on_bar(self, symbol: str, bar: Bar) -> dict[str, Any]:
@@ -106,10 +114,13 @@ class TradingEngine:
         action = self._predict_and_trade(symbol, bar)
         events.append(action["action"])
 
-        # 3) persist memory
+        # 3) persist memory (model, window, and unmatured predictions)
         mem = self.memories[symbol]
         mem.save_window([b.__dict__ for b in window])
         mem.save_model(self.models[symbol])
+        mem.save_pending(
+            [asdict(p) for p in self.pending if p.symbol == symbol]
+        )
 
         self.stats.last_action = action["action"]
         return {"symbol": symbol, "events": events, **action}
