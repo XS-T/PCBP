@@ -78,8 +78,7 @@ def _run_batch(cfg, engine, broker, args) -> int:
         from .alpaca import AlpacaClient
 
         assert isinstance(broker, AlpacaClient)
-        timeframe_map = {"1Min": "1Min", "5Min": "5Min", "15Min": "15Min", "1Hour": "1Hour", "1Day": "1Day"}
-        tf = timeframe_map.get(cfg.bar_interval, "1Min")
+        tf = cfg.bar_interval  # normalised to a canonical Alpaca timeframe at load
         for sym in cfg.symbols:
             raw = broker.get_bars(sym, timeframe=tf, limit=args.max_bars or 500)
             bars = [Bar.from_dict(d) for d in raw]
@@ -99,10 +98,28 @@ def _run_loop(cfg, engine, broker, glm, args) -> int:
 
     Honours --max-iterations (0 = unlimited). Exits cleanly on Ctrl-C,
     persisting memory so the next run continues where this one stopped.
+
+    When GLM assist is enabled, a GLMTuner polls Z.AI on its own slower
+    cadence for bounded tuning advice; any GLM failure just backs off —
+    the trading/learning loop itself never depends on it.
     """
     import time as _time
 
     from .alpaca import AlpacaClient
+    from .tuner import GLMTuner
+
+    tuner: GLMTuner | None = None
+    if glm is not None and glm.available:
+        tuner = GLMTuner(
+            glm,
+            engine,
+            interval_seconds=cfg.glm.tuning_interval_seconds,
+            min_learning_updates=cfg.glm.min_learning_updates,
+        )
+        print(
+            f"[pcbp] GLM tuning loop active: every {tuner.interval:.0f}s "
+            f"after >= {tuner.min_updates} learning updates"
+        )
 
     iterations = 0
     last_ts: dict[str, float] = {s: 0.0 for s in cfg.symbols}
@@ -136,6 +153,13 @@ def _run_loop(cfg, engine, broker, glm, args) -> int:
                     engine.on_bar(sym, bar)
                     last_ts[sym] = bar.ts
             iterations += 1
+            if tuner is not None:
+                try:
+                    applied = tuner.maybe_poll()
+                except Exception:  # noqa: BLE001 — tuner must never kill the loop
+                    applied = None
+                if applied:
+                    print(f"[pcbp] GLM advice applied: {', '.join(applied)}")
             if engine.stats.iterations % 50 == 0:
                 rep = engine.accuracy_report()
                 print(
