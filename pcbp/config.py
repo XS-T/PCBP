@@ -21,6 +21,54 @@ import yaml
 
 LIVE_ACK_MARKER = "I ACCEPT LIVE TRADING RISK"
 
+# canonical bar intervals -> seconds
+BAR_INTERVALS: dict[str, float] = {
+    "1Min": 60.0,
+    "5Min": 300.0,
+    "15Min": 900.0,
+    "1Hour": 3600.0,
+    "1Day": 86400.0,
+}
+
+
+def normalize_bar_interval(value: Any) -> str:
+    """Coerce user config into a canonical Alpaca timeframe string.
+
+    Accepts canonical ('1Hour'), case-insensitive ('15min'), short
+    ('1h', '5m'), numeric-seconds (60, 300, '900', '3600s') and falls
+    back to the smallest bucket ('1Min') for anything unrecognised —
+    YAML users naturally write ``bar_interval: 60`` and that must work.
+    """
+    seconds: float | None = None
+    if isinstance(value, bool):
+        return "1Min"
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+    else:
+        s = str(value).strip().lower()
+        aliases = {
+            "1min": 60.0, "1m": 60.0,
+            "5min": 300.0, "5m": 300.0,
+            "15min": 900.0, "15m": 900.0,
+            "1hour": 3600.0, "1h": 3600.0, "hour": 3600.0,
+            "1day": 86400.0, "1d": 86400.0, "day": 86400.0,
+        }
+        if s in aliases:
+            seconds = aliases[s]
+        else:
+            num = s.rstrip("s")
+            try:
+                seconds = float(num)
+            except ValueError:
+                return "1Min"
+    if seconds <= 0:
+        return "1Min"
+    best = "1Min"
+    for name, secs in BAR_INTERVALS.items():
+        if seconds + 1e-9 >= secs:
+            best = name
+    return best
+
 
 class TradingModeError(RuntimeError):
     """Raised when live trading is requested without complete acknowledgement."""
@@ -40,6 +88,8 @@ class GLMConfig:
     model: str = "glm-5.3"
     timeout_seconds: float = 30.0
     max_tokens: int = 1024
+    tuning_interval_seconds: float = 900.0  # poll GLM every 15 min while looping
+    min_learning_updates: int = 100  # learn on our own first, ask GLM later
 
 
 @dataclass
@@ -77,6 +127,11 @@ class BotConfig:
     # --- glm assist ---
     glm: GLMConfig = field(default_factory=GLMConfig)
 
+    def __post_init__(self) -> None:
+        # every construction path (direct, YAML load, overrides) gets a
+        # canonical Alpaca timeframe — never trust user input here
+        self.bar_interval = normalize_bar_interval(self.bar_interval)
+
     # ------------------------------------------------------------------
     @classmethod
     def load(cls, path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> "BotConfig":
@@ -96,6 +151,7 @@ class BotConfig:
                         setattr(cfg.glm, gk, gv)
                 elif hasattr(cfg, k):
                     setattr(cfg, k, v)
+            cfg.bar_interval = normalize_bar_interval(cfg.bar_interval)
         return cfg
 
     # ------------------------------------------------------------------

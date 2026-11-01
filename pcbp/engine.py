@@ -22,7 +22,7 @@ import numpy as np
 
 from dataclasses import asdict
 
-from .config import BotConfig, TradingMode
+from .config import BAR_INTERVALS, BotConfig, TradingMode
 from .features import Bar, build_features
 from .memory import Memory
 from .model import OnlineModel
@@ -243,9 +243,7 @@ class TradingEngine:
             return min(position, qty), "sell"
     # ------------------------------------------------------------------
     def _horizon_seconds(self) -> float:
-        iv = self.cfg.bar_interval.lower()
-        multipliers = {"1min": 60.0, "5min": 300.0, "15min": 900.0, "1hour": 3600.0, "1day": 86400.0}
-        return multipliers.get(iv, 60.0)
+        return BAR_INTERVALS.get(self.cfg.bar_interval, 60.0)
 
     # ------------------------------------------------------------------
     def accuracy_report(self) -> dict:
@@ -265,6 +263,38 @@ class TradingEngine:
             "vetoed": self.stats.vetoed,
             "learning_updates": self.stats.learning_updates,
             "kill_switch": self.risk.state.kill_switch,
+        }
+
+    # ------------------------------------------------------------------
+    def performance_summary(self) -> dict:
+        """Compact aggregate stats for external analysis (GLM assist).
+
+        Contains only aggregate performance numbers — never keys,
+        account ids, or raw positions.
+        """
+        per = self.accuracy_report()
+        return {
+            "aggregate_directional_accuracy": per["aggregate_directional_accuracy"],
+            "target_accuracy": per["target"],
+            "trades": per["trades"],
+            "vetoed": per["vetoed"],
+            "learning_updates": per["learning_updates"],
+            "kill_switch": per["kill_switch"],
+            "confidence_threshold": round(self.cfg.confidence_threshold, 6),
+            "horizon_bars": self.cfg.horizon_bars,
+            "bar_interval": self.cfg.bar_interval,
+            "symbols": [
+                {
+                    "symbol": s,
+                    "directional_accuracy": r["directional_accuracy"],
+                    "rolling_accuracy": r["rolling_accuracy"],
+                    "n_outcomes": r["n_outcomes"],
+                    "learning_rate": r["learning_rate"],
+                    "l2_reg": r["l2_reg"],
+                    "mae": r["mae"],
+                }
+                for s, r in per["per_symbol"].items()
+            ],
         }
 
     # ------------------------------------------------------------------
