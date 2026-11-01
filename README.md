@@ -26,6 +26,8 @@ pip install -e .
 
 ```bash
 pcbp backtest --bars 2000 --seed 42      # seeded offline backtest
+pcbp bench --bars 4000                   # multi-seed accuracy benchmark (honest numbers)
+pcbp bench --bars 4000 --shift           # + regime-shift stress test
 pcbp run --offline --max-bars 500        # paper-simulator run
 pcbp accuracy                            # current model accuracy report
 pcbp live-check                          # show live interlock status
@@ -74,16 +76,18 @@ GLM receives only aggregate performance statistics — never keys, never raw cre
 pcbp/
   config.py    layered config + live interlocks
   features.py  scale-free feature engineering (12 dims)
-  model.py     online ridge-SGD learner + self-tuning + persistence
+  model.py     online ridge-SGD learner + self-tuning + persistence (v3)
   memory.py    journal + rolling windows + model checkpoints
   engine.py    decision loop: predict → risk gate → execute → learn
   risk.py      position caps, drawdown kill-switch
   paper.py     offline paper broker simulator
   alpaca.py    Alpaca REST client (paper default)
   glm.py       optional GLM-5.3 assist client with clamped advice
+  tuner.py     GLM live tuning loop (backoff, never blocks learning)
   synth.py     seeded synthetic markets for reproducible tests
-  cli.py       run / backtest / accuracy / live-check / reset-kill
-tests/         pytest suite (config, model, engine, risk, glm, cli)
+  bench.py     multi-seed benchmark + regime-shift stress harness
+  cli.py       run / backtest / bench / accuracy / live-check / reset-kill
+tests/         pytest suite (config, model, engine, risk, glm, tuner, bench, cli)
 ```
 
 ## Development

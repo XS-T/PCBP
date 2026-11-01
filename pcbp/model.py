@@ -19,6 +19,7 @@ No AI/LLM required — learning works fully offline.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections import deque
 import time
 
 import numpy as np
@@ -34,10 +35,19 @@ class ModelStats:
     directional_misses: int = 0
     mae_sum: float = 0.0
     mse_sum: float = 0.0
-    recent_correct: int = 0      # rolling window counters
-    recent_total: int = 0
     rolling_window: int = 200
+    # true bounded window of recent outcomes (1=hit, 0=miss); this is the
+    # ONLY source of rolling accuracy — see model VERSION 3 notes below
+    recent_outcomes: deque = field(default_factory=deque)
     accuracy_history: list[float] = field(default_factory=list)
+
+    @property
+    def recent_correct(self) -> int:
+        return int(sum(self.recent_outcomes))
+
+    @property
+    def recent_total(self) -> int:
+        return len(self.recent_outcomes)
 
     @property
     def directional_accuracy(self) -> float:
@@ -55,9 +65,16 @@ class ModelStats:
 
 
 class OnlineModel:
-    """Ridge-linear online learner with SGD and adaptive regularisation."""
+    """Ridge-linear online learner with SGD and adaptive regularisation.
 
-    VERSION = 2
+    VERSION 3: rolling accuracy now comes from a true bounded window of
+    recent outcomes. v2's proportional-decay counters could never drop
+    below ~50% (round(c*200/201) == c for c<=100), so the ``acc < 0.45``
+    self-tune branch was dead code and the model kept chasing a hostile
+    regime after a shift instead of backing off.
+    """
+
+    VERSION = 3
 
     def __init__(
         self,
@@ -66,6 +83,7 @@ class OnlineModel:
         lr_decay: float = 0.9995,
         l2_reg: float = 1e-4,
         seed: int = 7,
+        lr_floor: float = 0.002,
     ) -> None:
         self.n_features = n_features
         self.rng = np.random.default_rng(seed)
@@ -74,6 +92,7 @@ class OnlineModel:
         self.base_lr = learning_rate
         self.lr_decay = lr_decay
         self.lr = learning_rate
+        self.lr_floor = lr_floor
         self.l2_reg = l2_reg
         # online standardisation state
         self.f_mean = np.zeros(n_features, dtype=float)
@@ -120,26 +139,21 @@ class OnlineModel:
         if w_norm > 50.0:
             self.w *= 50.0 / w_norm
 
-        self.lr = max(self.lr * self.lr_decay, 1e-5)
+        self.lr = max(self.lr * self.lr_decay, self.lr_floor)
         self.stats.n_updates += 1
 
         # outcome bookkeeping (direction = sign agreement with nonzero pred)
         hit = (pred > 0) == (actual > 0)
         if hit:
             self.stats.directional_hits += 1
-            self.stats.recent_correct += 1
         else:
             self.stats.directional_misses += 1
-        self.stats.recent_total += 1
-        if self.stats.recent_total > self.stats.rolling_window:
-            # approximate sliding window: subtract oldest via stored history
-            self.stats.recent_total = self.stats.rolling_window
-            # keep counters bounded: drop hits proportionally
-            if self.stats.recent_correct > 0:
-                self.stats.recent_correct = min(
-                    self.stats.recent_correct,
-                    int(round(self.stats.recent_correct * self.stats.rolling_window / (self.stats.rolling_window + 1))),
-                )
+        # true bounded rolling window: append newest, drop oldest past cap.
+        # (v2 used a proportional-decay shortcut that could never fall below
+        # ~50%, which blinded the self-tuner to hostile regimes.)
+        self.stats.recent_outcomes.append(1 if hit else 0)
+        while len(self.stats.recent_outcomes) > self.stats.rolling_window:
+            self.stats.recent_outcomes.popleft()
         self.stats.mae_sum += abs(err)
         self.stats.mse_sum += err * err
 
@@ -154,10 +168,15 @@ class OnlineModel:
     def _self_tune(self) -> None:
         """Online hyperparameter self-tuning (no AI needed).
 
-        Every 50 updates: if rolling directional accuracy is below 50%
-        the environment is noise-dominated -> increase regularisation
-        (shrink weights toward 0) and soften the learning rate so the
-        model stays stable instead of chasing noise.
+        Every 50 updates, judged on the true bounded rolling window:
+        - acc < 0.45: the environment is ANTI-correlated with what we
+          learned (a plain noise floor for a linear model is ~50%; a
+          sustained 200-outcome window well below that means the world
+          flipped). Raise regularisation AND re-energise the learning
+          rate so the model can unlearn fast, and shrink current weights.
+        - 0.45 <= acc < 0.50: noise-dominated; back off gently.
+        - acc > 0.60: learning is working; relax regularisation and let
+          the normal decay consolidate.
         """
         acc = self.stats.rolling_accuracy
         if self.stats.recent_total < 25:
@@ -165,7 +184,11 @@ class OnlineModel:
         if acc < 0.45:
             self.l2_reg = min(self.l2_reg * 1.5, 1e-1)
             self.w *= 0.98
-            self.lr = max(self.lr * 0.9, 5e-5)
+            # re-energise: adaptation requires headroom, not a frozen lr
+            self.lr = min(max(self.lr * 1.5, self.lr_floor), self.base_lr)
+        elif acc < 0.50:
+            self.l2_reg = min(self.l2_reg * 1.2, 1e-1)
+            self.lr = max(self.lr * 0.95, self.lr_floor)
         elif acc > 0.60:
             self.l2_reg = max(self.l2_reg * 0.9, 1e-6)
         self.stats.accuracy_history.append(round(acc, 4))
@@ -191,6 +214,7 @@ class OnlineModel:
     # persistence — the bot's long-term memory
     # ------------------------------------------------------------------
     def to_dict(self) -> dict:
+        s = self.stats
         return {
             "version": self.VERSION,
             "saved_at": time.time(),
@@ -200,21 +224,21 @@ class OnlineModel:
             "lr": self.lr,
             "base_lr": self.base_lr,
             "lr_decay": self.lr_decay,
+            "lr_floor": self.lr_floor,
             "l2_reg": self.l2_reg,
             "f_mean": self.f_mean.tolist(),
             "f_m2": self.f_m2.tolist(),
             "f_count": self.f_count,
             "stats": {
-                "n_updates": self.stats.n_updates,
-                "n_predictions": self.stats.n_predictions,
-                "directional_hits": self.stats.directional_hits,
-                "directional_misses": self.stats.directional_misses,
-                "mae_sum": self.stats.mae_sum,
-                "mse_sum": self.stats.mse_sum,
-                "recent_correct": self.stats.recent_correct,
-                "recent_total": self.stats.recent_total,
-                "rolling_window": self.stats.rolling_window,
-                "accuracy_history": self.stats.accuracy_history[-200:],
+                "n_updates": s.n_updates,
+                "n_predictions": s.n_predictions,
+                "directional_hits": s.directional_hits,
+                "directional_misses": s.directional_misses,
+                "mae_sum": s.mae_sum,
+                "mse_sum": s.mse_sum,
+                "rolling_window": s.rolling_window,
+                "recent_outcomes": list(s.recent_outcomes),
+                "accuracy_history": s.accuracy_history[-200:],
             },
         }
 
@@ -225,6 +249,7 @@ class OnlineModel:
             learning_rate=float(d.get("base_lr", 0.02)),
             lr_decay=float(d.get("lr_decay", 0.9995)),
             l2_reg=float(d.get("l2_reg", 1e-4)),
+            lr_floor=float(d.get("lr_floor", 0.002)),
         )
         m.w = np.array(d["w"], dtype=float)
         m.b = float(d["b"])
@@ -240,8 +265,27 @@ class OnlineModel:
         s.directional_misses = int(st.get("directional_misses", 0))
         s.mae_sum = float(st.get("mae_sum", 0.0))
         s.mse_sum = float(st.get("mse_sum", 0.0))
-        s.recent_correct = int(st.get("recent_correct", 0))
-        s.recent_total = int(st.get("recent_total", 0))
         s.rolling_window = int(st.get("rolling_window", 200))
         s.accuracy_history = list(st.get("accuracy_history", []))
+        if "recent_outcomes" in st:
+            s.recent_outcomes = deque(
+                (int(v) for v in st["recent_outcomes"] if v in (0, 1)),
+                maxlen=s.rolling_window,
+            )
+        else:
+            # v2 checkpoints stored no true window: recent_correct was an
+            # all-time hit counter (its decay was a no-op) and recent_total
+            # capped at rolling_window, so they cannot rebuild a window.
+            # Seed a pessimistic window from the lifetime hit-rate instead.
+            hits_all = int(st.get("directional_hits", 0))
+            miss_all = int(st.get("directional_misses", 0))
+            rt = int(st.get("recent_total", 0))
+            denom = hits_all + miss_all
+            if denom > 0 and rt > 0:
+                rate = hits_all / denom
+                total = min(rt, s.rolling_window)
+                n_hit = int(round(rate * total))
+                s.recent_outcomes = deque(
+                    [0] * (total - n_hit) + [1] * n_hit, maxlen=s.rolling_window
+                )
         return m
