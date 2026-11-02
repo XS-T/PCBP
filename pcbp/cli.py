@@ -131,6 +131,16 @@ def _run_loop(cfg, engine, broker, glm, args) -> int:
         f"[pcbp] loop mode: poll every {cfg.poll_seconds:.0f}s, "
         f"max_iterations={args.max_iterations or 'unlimited'} (Ctrl-C to stop)"
     )
+    # Containers stop with SIGTERM (STOPSIGNAL/docker stop). Route it into the
+    # existing KeyboardInterrupt path so memory persists before exit — a hard
+    # kill would drop the current learning window. main-thread-only API; when
+    # not on the main thread (tests) the Ctrl-C path still applies.
+    import signal as _signal
+
+    try:
+        _signal.signal(_signal.SIGTERM, lambda _s, _f: (_ for _ in ()).throw(KeyboardInterrupt()))
+    except ValueError:
+        pass
     try:
         while args.max_iterations == 0 or iterations < args.max_iterations:
             for sym in cfg.symbols:

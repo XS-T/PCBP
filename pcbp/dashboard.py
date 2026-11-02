@@ -427,6 +427,19 @@ def serve(
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 — stdlib naming
+            if self.path == "/healthz":
+                # Liveness probe for Docker HEALTHCHECK / Traefik / orchestrators.
+                # Liveness only by design: it never touches data_dir, so a broken
+                # or unreadable data directory still answers 200 (the dashboard is
+                # a viewer; readiness of the *view* is the "/" route's problem).
+                body = b'{"ok": true, "service": "pcbp-dashboard"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path not in ("/", "/index.html", "/?refresh"):
                 self.send_error(404)
                 return
@@ -454,9 +467,34 @@ def serve(
     print(f"[pcbp] dashboard: http://{host}:{port}/ (Ctrl-C to stop)")
     if open_browser:
         webbrowser.open(f"http://{host}:{port}/")
+
+    # Containers send SIGTERM (STOPSIGNAL, docker stop, orchestrators). Serve
+    # in bounded slices instead of serve_forever() so the signal handler can
+    # run on the main thread and shut the listener down cleanly — same exit
+    # path as Ctrl-C, no traceback.
+    import signal
+
+    stop = {"flag": False}
+
+    def _on_term(signum, frame):  # noqa: ANN001, ARG001 — signal API shape
+        stop["flag"] = True
+
+    restore: dict[int, object] = {}
     try:
-        server.serve_forever()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                restore[sig] = signal.signal(sig, _on_term)
+            except ValueError:
+                pass  # not the main thread (tests run serve() in a thread) — Ctrl-C path only
+        # bounded wait: without a timeout, PEP 475 would retry the blocking
+        # select() after the handler runs and the loop would never observe the flag
+        server.timeout = 1.0
+        while not stop["flag"]:
+            server.handle_request()
     except KeyboardInterrupt:
-        print("\n[pcbp] dashboard stopped")
+        pass
     finally:
+        for sig, prev in restore.items():
+            signal.signal(sig, prev)  # type: ignore[arg-type]
         server.server_close()
+        print("\n[pcbp] dashboard stopped")

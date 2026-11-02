@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -140,6 +141,72 @@ def test_dashboard_serves_http(cfg):
     # refresh header present when refresh_seconds > 0
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as r:
         assert r.headers.get("Refresh") == "5"
+
+
+def test_dashboard_serves_healthz(cfg):
+    """/healthz is a liveness probe: 200 + JSON, independent of data_dir state."""
+    _run_bars(cfg, n=50)
+    port = 8903
+    t = threading.Thread(
+        target=lambda: serve(cfg, host="127.0.0.1", port=port, refresh_seconds=0), daemon=True
+    )
+    t.start()
+
+    import time as _t
+
+    deadline = _t.time() + 10
+    last_err = None
+    while _t.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
+                assert r.status == 200
+                assert "application/json" in r.headers["Content-Type"]
+                body = json.loads(r.read().decode("utf-8"))
+            break
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            _t.sleep(0.1)
+    else:
+        pytest.fail(f"/healthz never came up: {last_err}")
+
+    assert body["ok"] is True
+    assert body["service"] == "pcbp-dashboard"
+    # probe must not be cached by intermediaries
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
+        assert r.headers.get("Cache-Control") == "no-store"
+
+
+def test_dashboard_sigterm_exits_cleanly(cfg):
+    """SIGTERM shuts the dashboard down via the clean path (docker stop parity).
+
+    Runs serve() on the MAIN thread (signals are main-thread-only) in a child
+    process, sends SIGTERM, and asserts exit code 0 with no traceback.
+    """
+    import subprocess
+    import sys
+
+    port = 8904
+    code = (
+        "import signal, sys\n"
+        "from pcbp.config import BotConfig\n"
+        "from pcbp.dashboard import serve\n"
+        "cfg = BotConfig.load('config.yaml', overrides={'data_dir': %r})\n"
+        # signal ourselves the moment the listener prints its banner
+        "import threading, os\n"
+        "def _stop():\n"
+        "    import time\n"
+        "    time.sleep(0.5)\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "threading.Thread(target=_stop, daemon=True).start()\n"
+        "serve(cfg, host='127.0.0.1', port=%d, refresh_seconds=0)\n"
+        "sys.exit(0)\n" % (str(cfg.data_dir), port)
+    )
+    p = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=30, cwd=os.getcwd()
+    )
+    assert p.returncode == 0, f"stderr:\n{p.stderr}\nstdout:\n{p.stdout}"
+    assert "dashboard stopped" in p.stdout
+    assert "Traceback" not in p.stderr
 
 
 def test_cli_dashboard_help(tmp_path, capsys, monkeypatch):
