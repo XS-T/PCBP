@@ -59,6 +59,15 @@ Live trading is possible but intentionally hard:
 
 Missing any one → the bot runs paper and tells you why (`pcbp live-check` shows status). Live trading can lose real money; the interlocks exist so it can only ever happen on purpose.
 
+## Local web dashboard (frontend)
+
+```bash
+pcbp dashboard                 # http://127.0.0.1:8501 — loopback only by default
+pcbp dashboard --port 8600 --refresh 5 --open-browser
+```
+
+A zero-dependency (stdlib `http.server`) read-only window into the bot's brain while it runs or after it stops. It renders **persisted memory only** — model checkpoints (accuracy, learning rate, learning curve vs the 95% target and the 50% coin-flip line), price sparklines from the rolling windows, the journal tail (trades/vetoes/GLM events), and the kill-switch latch state. It never mutates state, never places orders, and serves **only `/`** — probing `/config.yaml` or `/data/...` returns 404. Non-loopback binds print an explicit warning; the trading core stays numpy/scipy-only with no node build step.
+
 ## Z.AI GLM-5.3 assist (optional)
 
 ```yaml
@@ -86,8 +95,9 @@ pcbp/
   tuner.py     GLM live tuning loop (backoff, never blocks learning)
   synth.py     seeded synthetic markets for reproducible tests
   bench.py     multi-seed benchmark + regime-shift stress harness
-  cli.py       run / backtest / bench / accuracy / live-check / reset-kill
-tests/         pytest suite (config, model, engine, risk, glm, tuner, bench, cli)
+  dashboard.py local read-only web dashboard (stdlib, loopback default)
+  cli.py       run / backtest / bench / accuracy / dashboard / live-check / reset-kill
+tests/         pytest suite (config, model, engine, risk, glm, tuner, bench, dashboard, cli)
 ```
 
 ## Development
@@ -108,9 +118,9 @@ CI runs the full test matrix on every PR (see `.github/workflows/ci.yml`).
 - [x] Live-mode interlocks
 - [x] GLM-5.3 assist (optional, clamped)
 - [x] Seeded reproducible backtests + pytest suite
-- [ ] Alpaca live data feed wiring (bars currently synthetic in `run`)
-- [ ] Security audit + regression test handoff
-- [ ] Frontend dashboard
+- [ ] Alpaca live data feed wiring (client implemented; needs board keys to exercise real feed)
+- [x] Security audit + regression test handoff
+- [x] Frontend dashboard (local, read-only, loopback)
 - [ ] Production readiness review
 
 **Not financial advice. Paper-first by design. Use at your own risk.**

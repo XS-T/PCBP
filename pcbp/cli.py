@@ -5,6 +5,7 @@ Usage:
   python -m pcbp backtest       --bars 2000 --seed 42
   python -m pcbp bench          --bars 4000 --seeds 101,202 [--shift]
   python -m pcbp accuracy       --report data/
+  python -m pcbp dashboard      [--host 127.0.0.1] [--port 8501]
   python -m pcbp live-check     --i-understand-live-risk   (explains interlocks)
   python -m pcbp reset-kill     (reset drawdown kill switch)
 """
@@ -323,7 +324,37 @@ def build_parser() -> argparse.ArgumentParser:
     rk.add_argument("--config", default="config.yaml")
     rk.set_defaults(func=_cmd_reset_kill)
 
+    db = sub.add_parser(
+        "dashboard",
+        help="local read-only web dashboard (binds 127.0.0.1 by default)",
+    )
+    db.add_argument("--config", default="config.yaml")
+    db.add_argument("--host", default="127.0.0.1", help="default 127.0.0.1 — keep it loopback")
+    db.add_argument("--port", type=int, default=8501)
+    db.add_argument("--refresh", type=float, default=10.0, help="auto-refresh seconds (0=off)")
+    db.add_argument("--open-browser", action="store_true")
+    db.set_defaults(func=_cmd_dashboard)
+
     return p
+
+
+def _cmd_dashboard(args: argparse.Namespace) -> int:
+    from . import dashboard
+
+    cfg = BotConfig.load(args.config)
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            f"[pcbp] WARNING: non-loopback host '{args.host}' — the dashboard "
+            "exposes your trading data. Loopback is the safe default."
+        )
+    dashboard.serve(
+        cfg,
+        host=args.host,
+        port=args.port,
+        refresh_seconds=args.refresh,
+        open_browser=args.open_browser,
+    )
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
