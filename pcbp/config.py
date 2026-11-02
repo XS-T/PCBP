@@ -115,6 +115,17 @@ class BotConfig:
     confidence_threshold: float = 0.0012  # min |predicted return| to consider trading
     accuracy_target: float = 0.95  # the 95% mission gauge
 
+    # --- costs & fee-aware trade gating ---
+    # A round trip costs 2*fee_bps. With rolling directional accuracy p the
+    # expected value of a trade is (2p-1)*|pred| - fee_rt, so the minimum
+    # tradeable signal is |pred| > fee_rt/(2p-1). While p <= 0.5 (no
+    # demonstrated edge) the bot does not trade at all — but it keeps
+    # learning on every bar, because learning never depends on trading.
+    fee_bps: float = 5.0                 # per-side fee in basis points
+    fee_aware_gating: bool = True        # scale the trade threshold with costs + edge
+    min_edge_margin: float = 0.0002      # require EV beyond break-even by 2 bps
+    gate_warmup_outcomes: int = 50       # rolling outcomes required before gating engages
+
     # --- risk ---
     max_position_fraction: float = 0.10  # max fraction of equity per symbol
     max_drawdown_fraction: float = 0.20  # kill-switch
