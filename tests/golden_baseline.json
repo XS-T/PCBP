@@ -1,0 +1,22 @@
+{
+  "_comment": "Golden-state baseline for PCBP regression gate. Measured on the pinned platform (Python 3.13, see tests/test_golden.py GOLDEN_PYTHON); the pinned runs are deterministic (same interpreter + numpy => bit-identical). Regenerate deliberately via tests/test_golden.py::regenerate_golden_baseline and review the diff before committing \u2014 this file pins the bot's learned behavior. Tolerance: +-1.0pp accuracy, +-3 trades.",
+  "schema": 1,
+  "bench": {
+    "seeds": [
+      11
+    ],
+    "bars": 2000,
+    "directional_accuracy": 0.6155,
+    "rolling_accuracy": 0.615,
+    "trades": 12
+  },
+  "regime_shift": {
+    "seed": 7,
+    "pre_bars": 1000,
+    "post_bars": 1000,
+    "pre_shift_accuracy": 0.6108,
+    "post_shift_accuracy": 0.646,
+    "post_shift_rolling_min": 0.56,
+    "trades": 70
+  }
+}

@@ -9,6 +9,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -39,3 +40,27 @@ jobs:
         run: |
           # a live config without all interlocks must fail with rc=2 — covered in pytest
           pcbp live-check > /dev/null 2>&1 || test $? -eq 1
+
+  # Regression gate (NEX-68): locks behavioral benchmarks in CI.
+  # One command — pytest suite + bounded multi-seed bench floor (3 seeds
+  # x 2000 bars, mean > 52% and every seed > 50%) + regime-shift floor
+  # (seed 7, post-shift accuracy > 50%) + golden-state check.
+  # Pinned to Python 3.13 because the committed golden baseline was
+  # measured there (see tests/test_golden.py for the drift policy).
+  # Bounds: timeout-minutes hard-caps the job; every stage also carries
+  # its own subprocess timeout. Measured runtime: ~1-2 min.
+  regression-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -e .
+      - name: "Regression gate (pytest + bench floor + regime-shift + golden)"
+        run: scripts/regression.sh
