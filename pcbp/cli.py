@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 from . import __version__
+from .alpaca import AlpacaError  # stdlib-only module; safe to import eagerly
 from .config import LIVE_ACK_MARKER, BotConfig, TradingMode, TradingModeError
 from .engine import TradingEngine
 from .features import Bar
@@ -358,6 +359,19 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # README documents a .env workflow (copy .env.example → .env in the
+    # directory you run pcbp from). Honour it: load that file if
+    # python-dotenv is installed. Never a hard dependency, and real
+    # environment variables always win (override=False). The path must be
+    # explicit — bare load_dotenv() searches from this module's directory
+    # (site-packages / the pcbp package), not the user's cwd.
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(Path.cwd() / ".env", override=False)
+    except ImportError:
+        pass
+
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
@@ -371,6 +385,15 @@ def main(argv: list[str] | None = None) -> int:
         # F10: hostile/invalid config (bad YAML, non-mapping root, bad
         # numerics, non-https URLs) exits with a clean message, not a traceback
         print(f"error: {e}", file=sys.stderr)
+        return 2
+    except AlpacaError as e:
+        # e.g. running `pcbp run` without Alpaca keys: clean message + hint,
+        # not a RuntimeError traceback
+        print(f"error: {e}", file=sys.stderr)
+        print(
+            "hint: no Alpaca keys? run offline instead: pcbp run --offline",
+            file=sys.stderr,
+        )
         return 2
 
 

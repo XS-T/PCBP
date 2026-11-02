@@ -86,3 +86,45 @@ def test_cli_run_live_without_interlocks_fails(tmp_path, capsys, monkeypatch):
     assert rc == 2
     err = capsys.readouterr().err
     assert "interlocks missing" in err
+
+
+def test_cli_run_without_alpaca_keys_clean_error(tmp_path, capsys, monkeypatch):
+    """Production: `pcbp run` (paper, no --offline) with no Alpaca keys must
+    exit cleanly with a helpful message, not a RuntimeError traceback."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.yaml").write_text(
+        "symbols: ['BTC/USD']\ntrading_mode: paper\n", encoding="utf-8"
+    )
+    monkeypatch.delenv("ALPACA_API_KEY_ID", raising=False)
+    monkeypatch.delenv("ALPACA_API_SECRET_KEY", raising=False)
+    rc = cli_main(["run", "--max-bars", "10"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "missing Alpaca credentials" in err
+    assert "pcbp run --offline" in err
+    assert "Traceback" not in err
+
+
+def test_cli_loads_dotenv_for_credentials(tmp_path, capsys, monkeypatch):
+    """Production: README documents copy .env.example -> .env; the CLI must
+    actually load it so documented key setup works without a shell wrapper.
+    Real environment variables still take precedence (override=False)."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ALPACA_API_KEY_ID", raising=False)
+    monkeypatch.delenv("ALPACA_API_SECRET_KEY", raising=False)
+    monkeypatch.delenv("PCBP_DOTENV_PROBE", raising=False)
+    (tmp_path / ".env").write_text(
+        "ALPACA_API_KEY_ID=from-dotenv-key\n"
+        "ALPACA_API_SECRET_KEY=from-dotenv-secret\n"
+        "PCBP_DOTENV_PROBE=loaded\n",
+        encoding="utf-8",
+    )
+    # any CLI invocation loads .env before argparse runs
+    with pytest.raises(SystemExit) as ei:
+        cli_main(["--version"])
+    assert ei.value.code == 0
+    import os
+
+    assert os.environ["PCBP_DOTENV_PROBE"] == "loaded"
+    assert os.environ["ALPACA_API_KEY_ID"] == "from-dotenv-key"
+    assert os.environ["ALPACA_API_SECRET_KEY"] == "from-dotenv-secret"

@@ -7,6 +7,6 @@ A self-learning Python crypto trading bot with:
 - optional Z.AI GLM-5.3 assistance for regime analysis and tuning hints
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from pcbp.config import BotConfig, TradingMode  # noqa: F401

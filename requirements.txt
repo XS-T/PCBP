@@ -1,6 +1,5 @@
 # PCBP runtime dependencies (kept deliberately tiny)
 numpy>=2.0
-scipy>=1.14
 PyYAML>=6.0
 python-dotenv>=1.0
 # dev/test extra (installed via requirements-dev.txt in CI)

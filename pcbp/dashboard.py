@@ -3,7 +3,7 @@
 Design constraints (matching the repo's security posture):
 
 - **Zero new dependencies**: stdlib ``http.server`` + inline HTML/JS. The
-  trading core must stay numpy/scipy-only, so the frontend ships inside
+  trading core must stay numpy-only, so the frontend ships inside
   the package with no node build step.
 - **Read-only**: the dashboard never mutates bot state, never places
   orders, never writes files. It renders whatever the bot persisted.

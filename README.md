@@ -66,7 +66,7 @@ pcbp dashboard                 # http://127.0.0.1:8501 — loopback only by defa
 pcbp dashboard --port 8600 --refresh 5 --open-browser
 ```
 
-A zero-dependency (stdlib `http.server`) read-only window into the bot's brain while it runs or after it stops. It renders **persisted memory only** — model checkpoints (accuracy, learning rate, learning curve vs the 95% target and the 50% coin-flip line), price sparklines from the rolling windows, the journal tail (trades/vetoes/GLM events), and the kill-switch latch state. It never mutates state, never places orders, and serves **only `/`** — probing `/config.yaml` or `/data/...` returns 404. Non-loopback binds print an explicit warning; the trading core stays numpy/scipy-only with no node build step.
+A zero-dependency (stdlib `http.server`) read-only window into the bot's brain while it runs or after it stops. It renders **persisted memory only** — model checkpoints (accuracy, learning rate, learning curve vs the 95% target and the 50% coin-flip line), price sparklines from the rolling windows, the journal tail (trades/vetoes/GLM events), and the kill-switch latch state. It never mutates state, never places orders, and serves **only `/`** — probing `/config.yaml` or `/data/...` returns 404. Non-loopback binds print an explicit warning; the trading core stays numpy-only with no node build step.
 
 ## Z.AI GLM-5.3 assist (optional)
 
@@ -106,9 +106,22 @@ tests/         pytest suite (config, model, engine, risk, glm, tuner, bench, das
 pytest                  # full suite
 pytest tests/test_model.py -q
 coverage run -m pytest && coverage report
+scripts/regression.sh   # full regression gate (pytest + bench + regime-shift)
 ```
 
-CI runs the full test matrix on every PR (see `.github/workflows/ci.yml`).
+CI runs the full test matrix plus a regression-gate job on every PR (see `.github/workflows/ci.yml`).
+
+## Operating PCBP (production notes)
+
+**Where state lives.** Everything the bot remembers is under `data_dir` (default `data/`): `journal.jsonl` (append-only event log — trades, vetoes, bad bars, GLM events; not every bar), `window_<SYMBOL>.json` (rolling price windows, capped at 600 bars), `models/` checkpoints, and `risk_state.json` (kill-switch latch). Nothing else writes to disk; `data/` is git-ignored, so back it up if you care about learned state. Deleting `data/` = cold restart; the bot re-learns from scratch.
+
+**Watch the kill switch.** A 20% drawdown latches the kill switch: the bot stops trading (learning continues) until a human runs `pcbp reset-kill`. If a long-running bot goes quiet, check `pcbp dashboard` — the badge is front and centre — or `data/risk_state.json`.
+
+**Long runs.** `pcbp run --loop` persists memory continuously and exits cleanly on Ctrl-C, resuming where it left off. Journal growth is bounded by trade/veto event rate, not bar count. Model checkpoints and rolling windows are atomic writes — a crash mid-write never corrupts prior memory.
+
+**Secrets.** Only ever in `.env` (loaded automatically from the directory you run `pcbp` from) or real environment variables; environment variables win. Never in config files, never committed. Live trading additionally requires all four interlocks (see above).
+
+**What "production-ready" means here.** Paper-first by design, honest accuracy reporting against the 95% north-star, fee-aware trade gating, CI-enforced regression thresholds on learning quality, and a security-audited codebase ([NEX-69](https://github.com/XS-T/PCBP/pull/6): all 10 findings closed). The remaining known gap is live-feed wiring — the Alpaca client is implemented and interlocked but needs board-provided paper keys to exercise the real feed.
 
 ## Status
 
@@ -121,6 +134,6 @@ CI runs the full test matrix on every PR (see `.github/workflows/ci.yml`).
 - [ ] Alpaca live data feed wiring (client implemented; needs board keys to exercise real feed)
 - [x] Security audit + regression test handoff
 - [x] Frontend dashboard (local, read-only, loopback)
-- [ ] Production readiness review
+- [x] Production readiness pass (this release: v0.2.0 — packaging honesty, clean first-run UX, ops docs)
 
 **Not financial advice. Paper-first by design. Use at your own risk.**
