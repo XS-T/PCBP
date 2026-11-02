@@ -228,6 +228,40 @@ class TradingEngine:
         return {"action": f"{side}", "qty": qty, "predicted_return": pred, "order": order}
 
     # ------------------------------------------------------------------
+    def effective_threshold(self, symbol: str) -> tuple[float, str]:
+        """Minimum |predicted return| a trade must clear for this symbol.
+
+        Fee-aware gating (default on): with rolling directional accuracy p,
+        the expected value of a round trip is (2p-1)*|pred| - fee_rt where
+        fee_rt = 2*fee_bps/10_000. Requiring EV >= min_edge_margin gives
+
+            |pred| >= (fee_rt + min_edge_margin) / (2p - 1)
+
+        Consequences, all intentional:
+        - while p <= 0.5 (no demonstrated edge) the bot does not trade at
+          all (infinite threshold) — it just keeps learning;
+        - a stronger rolling edge LOWERS the threshold (more activity),
+          a weaker one raises it (less activity); the static
+          confidence_threshold is always a floor.
+
+        Returns (threshold, reason) so vetoes/logs say which gate fired.
+        """
+        base = self.cfg.confidence_threshold
+        if not self.cfg.fee_aware_gating:
+            return base, "static"
+        model = self.models[symbol]
+        st = model.stats
+        if st.recent_total < self.cfg.gate_warmup_outcomes:
+            # not enough evidence yet: fall back to the static threshold
+            return base, "warmup"
+        p = st.rolling_accuracy
+        if p <= 0.5:
+            return float("inf"), "no_edge"
+        fee_rt = 2.0 * self.cfg.fee_bps / 10_000.0
+        needed = (fee_rt + self.cfg.min_edge_margin) / (2.0 * p - 1.0)
+        return max(base, needed), "adaptive"
+
+    # ------------------------------------------------------------------
     def _decide(
         self,
         symbol: str,
@@ -239,7 +273,8 @@ class TradingEngine:
     ) -> tuple[float, "str | None"]:
         """Position sizing + direction from the prediction."""
         cfg = self.cfg
-        if abs(pred) < cfg.confidence_threshold:
+        threshold, _gate_reason = self.effective_threshold(symbol)
+        if abs(pred) < threshold:
             return 0.0, None
         budget = equity * cfg.max_position_fraction
         qty = budget / max(price, 1e-9)
@@ -273,6 +308,17 @@ class TradingEngine:
             "vetoed": self.stats.vetoed,
             "learning_updates": self.stats.learning_updates,
             "kill_switch": self.risk.state.kill_switch,
+            "trade_gate": {
+                s: {
+                    "threshold": (
+                        "inf" if math.isinf(t) else round(t, 6)
+                    ),
+                    "reason": reason,
+                }
+                for s, (t, reason) in (
+                    (s, self.effective_threshold(s)) for s in self.models
+                )
+            },
         }
 
     # ------------------------------------------------------------------
@@ -291,6 +337,9 @@ class TradingEngine:
             "learning_updates": per["learning_updates"],
             "kill_switch": per["kill_switch"],
             "confidence_threshold": round(self.cfg.confidence_threshold, 6),
+            "trade_gate": {
+                s: v["reason"] for s, v in per["trade_gate"].items()
+            },
             "horizon_bars": self.cfg.horizon_bars,
             "bar_interval": self.cfg.bar_interval,
             "symbols": [

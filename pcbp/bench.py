@@ -162,7 +162,7 @@ class RegimeShiftResult:
     pre_shift_rolling: float
     post_shift_rolling_min: float      # worst rolling accuracy after shift
     post_shift_rolling_at_end: float
-    bars_to_recover: int               # bars after shift until rolling >= 50% again
+    bars_to_recover: int               # bars from shift until rolling recovers >= 50% after a real dip below (0 = never dipped; -1 = dipped, never recovered)
     post_shift_accuracy: float         # accuracy measured on post-shift bars only
     trades: int
     survived_kill_switch: bool
@@ -227,10 +227,10 @@ def run_regime_shift(
 
         # --- phase B (the shift) ---
         rolling_history: list[float] = [st.rolling_accuracy]
-        hist_start = len(st.accuracy_history)
         hits_b = misses_b = 0
         bar_idx = 0
-        bars_to_recover: int | None = None
+        dipped_below: bool = False          # has rolling actually fallen < 50%?
+        bars_to_recover: int | None = None  # bars from first dip below to return >= 50%
         for bar in b_bars:
             broker.mark_price(sym, bar.close)
             h0, m0 = st.directional_hits, st.directional_misses
@@ -239,12 +239,17 @@ def run_regime_shift(
             misses_b += st.directional_misses - m0
             bar_idx += 1
             rolling_history.append(st.rolling_accuracy)
-            if bars_to_recover is None and st.rolling_accuracy >= 0.50:
+            if not dipped_below and st.rolling_accuracy < 0.50:
+                dipped_below = True
+            elif dipped_below and bars_to_recover is None and st.rolling_accuracy >= 0.50:
                 bars_to_recover = bar_idx
 
         post_min = min(rolling_history)
         # count of outcomes seen during phase B for per-phase accuracy
         post_acc = hits_b / max(hits_b + misses_b, 1)
+        # never dipped below coin flip: nothing to recover from
+        if not dipped_below:
+            bars_to_recover = 0
 
         return RegimeShiftResult(
             label=f"regime-shift seed={seed} pre={pre_bars} post={post_bars}",
