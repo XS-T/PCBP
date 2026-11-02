@@ -7,7 +7,9 @@ latches until a human resets it via CLI.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
 from .config import BotConfig
@@ -38,12 +40,47 @@ class RiskState:
 
 
 class RiskGate:
-    def __init__(self, config: BotConfig) -> None:
+    def __init__(self, config: BotConfig, data_dir: str | Path | None = None) -> None:
         self.cfg = config
         self.state = RiskState()
+        # F5 fix: the kill switch must LATCH across restarts — previously
+        # a restart gave a fresh RiskState, so "latches until human reset"
+        # was untrue across processes. Restore persisted latch state.
+        self.data_dir = data_dir
+        if data_dir is not None:
+            from .memory import Memory
+
+            mem = Memory(data_dir, config.symbols[0] if config.symbols else "PCBP")
+            saved = mem.load_risk_state()
+            if saved:
+                try:
+                    self.state.peak_equity = float(saved.get("peak_equity", 0.0))
+                    self.state.kill_switch = bool(saved.get("kill_switch", False))
+                    self.state.kill_reason = str(saved.get("kill_reason", ""))
+                except (TypeError, ValueError):
+                    pass  # corrupted risk state: fail open to defaults
+
+    def persist(self) -> None:
+        """Atomically persist latch state so restarts cannot bypass it."""
+        if self.data_dir is None:
+            return
+        from .memory import Memory
+
+        mem = Memory(self.data_dir, self.cfg.symbols[0] if self.cfg.symbols else "PCBP")
+        mem.save_risk_state(
+            {
+                "peak_equity": self.state.peak_equity,
+                "kill_switch": self.state.kill_switch,
+                "kill_reason": self.state.kill_reason,
+            }
+        )
 
     # ------------------------------------------------------------------
     def observe_equity(self, equity: float) -> None:
+        # F2 guard: NaN equity (bad fill / bad mark) must not silently
+        # reset the peak or disable the drawdown comparison.
+        if not math.isfinite(equity) or equity < 0:
+            return
         if equity > self.state.peak_equity:
             self.state.peak_equity = equity
         dd = 0.0
@@ -54,10 +91,24 @@ class RiskGate:
             self.state.kill_reason = (
                 f"drawdown {dd:.1%} >= {self.cfg.max_drawdown_fraction:.1%}"
             )
+            self.persist()  # F5: latch must survive restarts
 
     def reset_kill_switch(self) -> None:
         self.state.kill_switch = False
         self.state.kill_reason = ""
+        # clear the persisted latch too (F5): a restart after reset-kill
+        # must not re-trip the old latch.
+        if self.data_dir is not None:
+            from .memory import Memory
+
+            mem = Memory(self.data_dir, self.cfg.symbols[0] if self.cfg.symbols else "PCBP")
+            mem.save_risk_state(
+                {
+                    "peak_equity": self.state.peak_equity,
+                    "kill_switch": False,
+                    "kill_reason": "",
+                }
+            )
 
     # ------------------------------------------------------------------
     def evaluate(self, t: TradeIntention, equity: float, position: float, open_positions: int) -> RiskVerdict:

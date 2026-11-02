@@ -12,11 +12,16 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
-from .config import BotConfig, TradingMode
+from .config import BotConfig, TradingMode, require_https
+
+# cap response-body reads: a hostile/buggy endpoint must not be able to
+# exhaust memory (audit F9). Alpaca payloads are far below this.
+MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 
 
 def _to_epoch(t) -> float:
@@ -59,8 +64,23 @@ class AlpacaError(RuntimeError):
 class AlpacaClient:
     def __init__(self, config: BotConfig, mode: str | None = None) -> None:
         self.cfg = config
-        self.mode = mode or config.resolved_mode
-        self.base = config.alpaca_base_url(self.mode)
+        if mode is None:
+            # F1 fix: never trust resolved_mode alone for a client that can
+            # submit real orders — re-run the FULL interlock chain and refuse
+            # loudly (TradingModeError) if live was requested without every
+            # acknowledgement. The old code read the always-truthy
+            # (ok, missing) tuple as a boolean and handed back a LIVE
+            # endpoint with 1/4 interlocks.
+            mode = config.require_mode()
+        elif mode == TradingMode.LIVE:
+            # Explicit live mode: the caller consciously stands in for the
+            # CLI acknowledgement, but the config+env+ack-file interlocks
+            # are still enforced here (defense in depth — the CLI already
+            # ran the full 4-interlock check before passing mode="live").
+            mode = config.require_mode(cli_ack=True)
+        self.mode = mode
+        self.base = require_https(config.alpaca_base_url(self.mode), "alpaca_base_url")
+        require_https(config.alpaca_data_url, "alpaca_data_url")
         key, secret = config.alpaca_credentials()
         if not key or not secret:
             raise AlpacaError(
@@ -92,7 +112,7 @@ class AlpacaClient:
         )
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
-                raw = resp.read().decode("utf-8")
+                raw = resp.read(MAX_RESPONSE_BYTES).decode("utf-8")
         except urllib.error.HTTPError as e:
             detail = ""
             try:
@@ -139,10 +159,11 @@ class AlpacaClient:
         Returns bar dicts with numeric epoch-seconds timestamps:
         [{"t": epoch, "o": float, "h": float, "l": float, "c": float, "v": float}]
         """
-        sym = symbol.replace("/", "")  # API accepts BTCUSD and BTC/USD
+        sym = urllib.parse.quote(str(symbol).replace("/", ""), safe="")
         path = (
             f"/v1beta3/crypto/us/bars?symbols={sym}"
-            f"&timeframe={timeframe}&limit={int(limit)}"
+            f"&timeframe={urllib.parse.quote(str(timeframe), safe='')}"
+            f"&limit={int(limit)}"
         )
         try:
             resp = self._request("GET", path, base=self.cfg.alpaca_data_url)

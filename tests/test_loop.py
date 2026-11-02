@@ -11,7 +11,7 @@ def test_cli_loop_mode_offline(tmp_path, capsys, monkeypatch):
     """Loop mode with bounded iterations must run, learn, and persist."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "config.yaml").write_text(
-        "symbols: ['BTC/USD']\ntrading_mode: paper\npoll_seconds: 0.01\n",
+        "symbols: ['BTC/USD']\ntrading_mode: paper\npoll_seconds: 1\n",
         encoding="utf-8",
     )
     rc = cli_main(["run", "--offline", "--loop", "--max-iterations", "5"])
@@ -27,7 +27,7 @@ def test_cli_loop_mode_continues_from_memory(tmp_path, capsys, monkeypatch):
     """Second loop run must resume the same model, not start over."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "config.yaml").write_text(
-        "symbols: ['BTC/USD']\ntrading_mode: paper\npoll_seconds: 0.01\n",
+        "symbols: ['BTC/USD']\ntrading_mode: paper\npoll_seconds: 1\n",
         encoding="utf-8",
     )
     rc = cli_main(["run", "--offline", "--loop", "--max-iterations", "5"])

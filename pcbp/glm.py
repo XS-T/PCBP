@@ -22,6 +22,11 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
+from .config import require_https
+
+# cap response-body reads (audit F9): GLM completions are far below this
+MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+
 
 @dataclass
 class GLMAdvice:
@@ -99,7 +104,8 @@ class GLMClient:
         max_tokens: int = 1024,
     ) -> None:
         self.api_key = api_key or ""
-        self.base_url = base_url.rstrip("/")
+        # F8 fix: the Bearer API key must never transit plaintext http.
+        self.base_url = require_https(base_url.rstrip("/"), "glm base_url")
         self.model = model
         self.timeout = timeout_seconds
         self.max_tokens = max_tokens
@@ -134,7 +140,7 @@ class GLMClient:
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+                body = json.loads(resp.read(MAX_RESPONSE_BYTES).decode("utf-8"))
         except urllib.error.HTTPError as e:
             return GLMAdvice(ok=False, error=f"http {e.code}")
         except (urllib.error.URLError, TimeoutError, OSError) as e:

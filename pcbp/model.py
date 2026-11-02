@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from collections import deque
+import math
 import time
 
 import numpy as np
@@ -125,9 +126,19 @@ class OnlineModel:
         return float(np.dot(self.w, z) + self.b)
 
     # ------------------------------------------------------------------
-    def update(self, x: np.ndarray, actual: float) -> dict:
-        """SGD update from a realised outcome. Returns step diagnostics."""
-        z = self._standardise(np.asarray(x, dtype=float), update=True)
+    def update(self, x: np.ndarray, actual: float) -> dict | None:
+        """SGD update from a realised outcome. Returns step diagnostics.
+
+        F2 fix: returns None (and skips the update entirely) when either
+        the features or the outcome is non-finite — one poisoned tick
+        must not corrupt the weights, which persist across restarts.
+        """
+        if not np.isfinite(actual):
+            return None
+        xv = np.asarray(x, dtype=float)
+        if xv.shape != (self.n_features,) or not np.all(np.isfinite(xv)):
+            return None
+        z = self._standardise(xv, update=True)
         pred = self.predict_scaled(z)
         err = float(np.clip(actual - pred, -5.0, 5.0))
 
@@ -251,12 +262,33 @@ class OnlineModel:
             l2_reg=float(d.get("l2_reg", 1e-4)),
             lr_floor=float(d.get("lr_floor", 0.002)),
         )
-        m.w = np.array(d["w"], dtype=float)
+        w = np.array(d["w"], dtype=float)
+        f_mean = np.array(d["f_mean"], dtype=float)
+        f_m2 = np.array(d["f_m2"], dtype=float)
+        # F2 fix: a NaN checkpoint (NaN is valid JSON) must not load and
+        # silently poison every future prediction — reject it so the
+        # engine starts from a fresh model instead.
+        if (
+            w.shape != (m.n_features,)
+            or f_mean.shape != (m.n_features,)
+            or f_m2.shape != (m.n_features,)
+            or not np.all(np.isfinite(w))
+            or not np.all(np.isfinite(f_mean))
+            or not np.all(np.isfinite(f_m2))
+            or not math.isfinite(float(d["b"]))
+            or not math.isfinite(m.base_lr)
+        ):
+            raise ValueError("checkpoint contains non-finite/wrong-shape values")
+        m.w = w
         m.b = float(d["b"])
         m.lr = float(d.get("lr", m.base_lr))
-        m.f_mean = np.array(d["f_mean"], dtype=float)
-        m.f_m2 = np.array(d["f_m2"], dtype=float)
+        if not math.isfinite(m.lr):
+            m.lr = m.base_lr
+        m.f_mean = f_mean
+        m.f_m2 = f_m2
         m.f_count = float(d.get("f_count", 1.0))
+        if not math.isfinite(m.f_count) or m.f_count <= 0.0:
+            m.f_count = 1.0
         st = d.get("stats", {})
         s = m.stats
         s.n_updates = int(st.get("n_updates", 0))

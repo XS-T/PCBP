@@ -12,6 +12,7 @@ If any interlock is missing, the bot silently falls back to PAPER and logs why.
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -142,15 +143,59 @@ class BotConfig:
         # every construction path (direct, YAML load, overrides) gets a
         # canonical Alpaca timeframe — never trust user input here
         self.bar_interval = normalize_bar_interval(self.bar_interval)
+        self._validate_and_clamp()
+
+    def _validate_and_clamp(self) -> None:
+        """Clamp hostile/hostile-typo numerics into safe ranges (audit F6).
+
+        Config is operator-owned, but a typo (max_position_fraction: 10
+        meaning 10%) must not silently authorise 1000% of equity per
+        trade. All fractions clamp to (0, 1]; horizon must be >= 1;
+        poll cadence must stay >= 1s.
+        """
+        def _clamp01(name: str) -> None:
+            v = float(getattr(self, name))
+            if not math.isfinite(v):
+                v = 0.0
+            setattr(self, name, min(max(v, 1e-9), 1.0))
+
+        _clamp01("max_position_fraction")
+        _clamp01("max_drawdown_fraction")
+        _clamp01("min_edge_margin")
+        # min_equity: a nonsensical negative floor would disable the gate
+        me = float(self.min_equity)
+        self.min_equity = me if (math.isfinite(me) and me >= 0.0) else 0.0
+        # horizon_bars: 0 = instant maturity (every prediction trains on
+        # itself) — force to at least 1
+        try:
+            hb = int(self.horizon_bars)
+        except (TypeError, ValueError):
+            hb = 5
+        self.horizon_bars = max(hb, 1)
+        # poll_seconds: 0/negative = busy loop; floor at 1 second
+        ps = float(self.poll_seconds)
+        self.poll_seconds = ps if (math.isfinite(ps) and ps >= 1.0) else 60.0
+        # learning rates must stay sane even if hand-edited
+        lr = float(self.learning_rate)
+        self.learning_rate = min(max(lr, 1e-5), 0.2) if math.isfinite(lr) else 0.02
 
     # ------------------------------------------------------------------
     @classmethod
     def load(cls, path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> "BotConfig":
         raw: dict[str, Any] = {}
         if path and Path(path).exists():
-            with open(path, "r", encoding="utf-8") as fh:
-                raw = yaml.safe_load(fh) or {}
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    raw = yaml.safe_load(fh) or {}
+            except yaml.YAMLError as e:
+                raise ValueError(
+                    f"invalid YAML in {path}: {str(e).splitlines()[0] if str(e) else e}"
+                ) from e
+        if not isinstance(raw, dict):
+            raise ValueError(f"invalid config {path}: expected a YAML mapping, got {type(raw).__name__}")
         glm_raw = raw.pop("glm", {}) or {}
+        if not isinstance(glm_raw, dict):
+            raise ValueError("invalid config: 'glm' must be a mapping")
         cfg = cls(**{k: v for k, v in raw.items() if k in cls.__dataclass_fields__ and k != "glm"})
         for k, v in glm_raw.items():
             if hasattr(cfg.glm, k):
@@ -168,9 +213,22 @@ class BotConfig:
     # ------------------------------------------------------------------
     @property
     def resolved_mode(self) -> str:
-        """The mode that will actually run after interlock enforcement."""
-        if self.trading_mode == TradingMode.LIVE and self.live_interlocks_satisfied():
-            return TradingMode.LIVE
+        """The mode that will actually run after interlock enforcement.
+
+        F1 fix (security audit): the interlock check returns a 2-tuple
+        ``(ok, missing)`` which is ALWAYS truthy as an object — the old
+        ``if ... and self.live_interlocks_satisfied():`` therefore
+        passed whenever trading_mode == live, handing every
+        programmatic caller a LIVE-mode API client with 1/4 interlocks.
+        Check the tuple's first element instead. CLI acknowledgement
+        cannot be known at property level, so the property is
+        conservative: without the full env+ack-file chain it resolves
+        to PAPER even if a CLI ack would later be presented.
+        """
+        if self.trading_mode == TradingMode.LIVE:
+            ok, _missing = self.live_interlocks_satisfied()
+            if ok:
+                return TradingMode.LIVE
         return TradingMode.PAPER
 
     def live_interlocks_satisfied(self, cli_ack: bool = False) -> tuple[bool, list[str]]:
@@ -211,3 +269,12 @@ class BotConfig:
         key = os.environ.get(self.alpaca_key_env, "")
         secret = os.environ.get(self.alpaca_secret_env, "")
         return key, secret
+
+
+def require_https(url: str, what: str) -> str:
+    """Reject non-https endpoints (audit F8): API keys ride the
+    Authorization/APCA headers and must never transit plaintext http.
+    """
+    if not str(url).startswith("https://"):
+        raise ValueError(f"{what} must use https, got: {url}")
+    return url

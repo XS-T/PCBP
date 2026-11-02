@@ -1,8 +1,9 @@
 """PCBP command-line interface.
 
 Usage:
-  python -m pcbp run            --config config.yaml [--max-bars N] [--live-ack]
+  python -m pcbp run            --config config.yaml [--max-bars N] [--loop]
   python -m pcbp backtest       --bars 2000 --seed 42
+  python -m pcbp bench          --bars 4000 --seeds 101,202 [--shift]
   python -m pcbp accuracy       --report data/
   python -m pcbp regression     [--skip-pytest]   (full regression gate)
   python -m pcbp live-check     --i-understand-live-risk   (explains interlocks)
@@ -149,10 +150,14 @@ def _run_loop(cfg, engine, broker, glm, args) -> int:
                     print(f"[pcbp] {sym}: feed error: {e}")
                     continue
                 for bar in new:
-                    if isinstance(broker, PaperBroker):
-                        broker.mark_price(sym, bar.close)
-                    engine.on_bar(sym, bar)
-                    last_ts[sym] = bar.ts
+                    try:
+                        if isinstance(broker, PaperBroker):
+                            broker.mark_price(sym, bar.close)
+                        engine.on_bar(sym, bar)
+                        last_ts[sym] = bar.ts
+                    except Exception as e:  # noqa: BLE001 — F4: one broker/trade error must not kill the loop
+                        print(f"[pcbp] {sym}: bar skipped (broker/engine error): {e}")
+                        continue
             iterations += 1
             if tuner is not None:
                 try:
@@ -272,9 +277,11 @@ def _cmd_reset_kill(args: argparse.Namespace) -> int:
     from .risk import RiskGate
 
     cfg = BotConfig.load(args.config)
-    gate = RiskGate(cfg)
+    # F5: reset through a data_dir-aware gate so the persisted latch file
+    # is cleared too — a restart must not re-trip the old kill switch.
+    gate = RiskGate(cfg, data_dir=cfg.data_dir)
     gate.reset_kill_switch()
-    print("[pcbp] kill switch reset (fresh RiskGate state; persisted on next save)")
+    print(f"[pcbp] kill switch reset (in-memory + persisted latch in {cfg.data_dir}/risk_state.json)")
     return 0
 
 
@@ -345,6 +352,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     except FileNotFoundError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except ValueError as e:
+        # F10: hostile/invalid config (bad YAML, non-mapping root, bad
+        # numerics, non-https URLs) exits with a clean message, not a traceback
         print(f"error: {e}", file=sys.stderr)
         return 2
 

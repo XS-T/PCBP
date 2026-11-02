@@ -24,14 +24,38 @@ class Bar:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Bar":
-        return cls(
-            ts=float(d.get("t", d.get("ts", 0.0))),
-            open=float(d["o"] if "o" in d else d["open"]),
-            high=float(d["h"] if "h" in d else d["high"]),
-            low=float(d["l"] if "l" in d else d["low"]),
-            close=float(d["c"] if "c" in d else d["close"]),
-            volume=float(d.get("v", d.get("volume", 0.0)) or 0.0),
+        def _req(key: str, alt: str) -> float:
+            return float(d[key] if key in d else d[alt])
+
+        def _opt(key: str, alt: str, default: float) -> float:
+            v = d.get(key, d.get(alt, default))
+            return float(v if v is not None else default)
+
+        bar = cls(
+            ts=_opt("t", "ts", 0.0),
+            open=_req("o", "open"),
+            high=_req("h", "high"),
+            low=_req("l", "low"),
+            close=_req("c", "close"),
+            volume=_opt("v", "volume", 0.0) or 0.0,
         )
+        # F2 fix: a single NaN/Inf field (bad feed tick, corrupt file)
+        # must never enter the pipeline — it poisons the model weights,
+        # force-liquidates positions at NaN prices and disables the
+        # drawdown kill switch (NaN comparisons are always False).
+        if not (
+            math.isfinite(bar.ts)
+            and math.isfinite(bar.open)
+            and math.isfinite(bar.high)
+            and math.isfinite(bar.low)
+            and math.isfinite(bar.close)
+            and math.isfinite(bar.volume)
+        ):
+            raise ValueError(
+                f"non-finite bar fields rejected: t={bar.ts} o={bar.open} "
+                f"h={bar.high} l={bar.low} c={bar.close} v={bar.volume}"
+            )
+        return bar
 
 
 def _safe(x: float) -> float:

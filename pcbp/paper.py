@@ -7,6 +7,7 @@ a configurable spread/slippage so risk gates are exercised for real.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,6 +28,10 @@ class PaperBroker:
 
     # ------------------------------------------------------------------
     def mark_price(self, symbol: str, price: float) -> None:
+        # F2 fix: a NaN/Inf/negative mark would poison equity, fills and
+        # the drawdown kill switch — never accept it.
+        if not math.isfinite(price) or price <= 0:
+            return
         self.last_prices[symbol] = price
 
     @property
@@ -50,8 +55,8 @@ class PaperBroker:
 
     # ------------------------------------------------------------------
     def submit_order(self, symbol: str, qty: float, side: str, **kwargs: Any) -> dict:
-        if qty <= 0:
-            raise ValueError("qty must be positive")
+        if not math.isfinite(qty) or qty <= 0:
+            raise ValueError("qty must be a positive finite number")
         px = self.last_prices.get(symbol)
         if px is None or px <= 0:
             raise ValueError(f"no mark price for {symbol}; mark_price() first")
