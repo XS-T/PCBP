@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 
@@ -135,3 +136,6 @@ def test_cli_regression_full_path_via_subprocess():
     assert "pytest" in proc.stdout
     assert "bench-gate" in proc.stdout
     assert "regime-shift-gate" in proc.stdout
+    # stage 1's summary must be meaningful: a "N passed" count, not just
+    # progress dots (guards against a doubled -q suppressing the summary)
+    assert re.search(r"\d+ passed", proc.stdout), proc.stdout[-2000:]

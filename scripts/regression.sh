@@ -2,12 +2,12 @@
 # PCBP regression gate — one command, exit code = pass/fail.
 #
 # Runs (in order): full pytest suite -> bounded multi-seed bench gate
-# (3 seeds x 2000 bars, mean > 55% and every seed > 53%) -> one
-# regime-shift run (seed 7, 1000+1000 bars, post-shift accuracy > 53%).
+# (3 seeds x 2000 bars, mean > 52% and every seed > 50%) -> one
+# regime-shift run (seed 7, 1000+1000 bars, post-shift accuracy > 50%).
 #
-# Threshold provenance: pcbp/regression.py module docstring (measured
-# 2026-11-01 on Python 3.13.5 / numpy 2.5.4; at least 2pp below the
-# measured mean, never above the 52%/50% spec floors).
+# Threshold provenance: pcbp/regression.py module docstring (single source
+# of truth; measured 2026-11-01 on Python 3.13.5 / numpy 2.5.4; at least
+# 2pp below the measured mean, never above the 52%/50% spec floors).
 #
 # Usage: scripts/regression.sh [--skip-pytest]
 set -euo pipefail

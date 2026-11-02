@@ -90,8 +90,11 @@ def stage_pytest(repo_root: Path | None = None) -> StageResult:
     root = repo_root or Path.cwd()
     t0 = time.monotonic()
     try:
+        # NOTE: no explicit -q here — pyproject.toml addopts already adds
+        # one; a second -q would suppress the "N passed" summary line this
+        # stage surfaces. Repos without that addopts simply run verbosely.
         proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q"],
+            [sys.executable, "-m", "pytest"],
             cwd=str(root),
             capture_output=True,
             text=True,
