@@ -67,7 +67,8 @@ class TradingEngine:
         self.cfg = config
         self.broker = broker
         self.glm = glm_client
-        self.risk = RiskGate(config)
+        # F5: pass data_dir so the kill-switch latch persists across restarts
+        self.risk = RiskGate(config, data_dir=config.data_dir)
         self.now = now if now is not None else time.time()
         self.stats = EngineStats()
         self.pending: list[PendingPrediction] = []
@@ -103,6 +104,24 @@ class TradingEngine:
     # ------------------------------------------------------------------
     def on_bar(self, symbol: str, bar: Bar) -> dict[str, Any]:
         """Process one incoming bar: learn from matured predictions, then act."""
+        # F2 defense-in-depth: reject non-finite bars even when constructed
+        # directly by a library caller (Bar.from_dict already refuses them).
+        if not (
+            math.isfinite(bar.ts)
+            and math.isfinite(bar.open)
+            and math.isfinite(bar.high)
+            and math.isfinite(bar.low)
+            and math.isfinite(bar.close)
+            and math.isfinite(bar.volume)
+        ):
+            self.memories.setdefault(symbol, Memory(self.cfg.data_dir, symbol)).append_journal(
+                {"type": "bad_bar", "symbol": symbol, "close": str(bar.close)}
+            )
+            return {
+                "symbol": symbol,
+                "events": ["bad_bar"],
+                "action": "rejected_nonfinite_bar",
+            }
         self.stats.iterations += 1
         window = self.windows.setdefault(symbol, [])
         window.append(bar)
@@ -143,8 +162,11 @@ class TradingEngine:
         for p in self.pending:
             if p.symbol == symbol and bar.ts >= p.matures_at:
                 actual = math.log(max(bar.close, 1e-12) / max(p.price_at_predict, 1e-12))
+                # model.update skips non-finite inputs (F2); a None result
+                # means the entry was unusable — drop it either way.
                 res = model.update(np.array(p.features), actual)
-                out.append({**res, "symbol": symbol})
+                if res is not None:
+                    out.append({**res, "symbol": symbol})
             else:
                 keep.append(p)
         self.pending = keep
@@ -273,6 +295,10 @@ class TradingEngine:
     ) -> tuple[float, "str | None"]:
         """Position sizing + direction from the prediction."""
         cfg = self.cfg
+        # F2 guard: a non-finite prediction (NaN/Inf) must never trade —
+        # NaN bypasses plain comparisons and would force-liquidate.
+        if not math.isfinite(pred) or not math.isfinite(price) or price <= 0:
+            return 0.0, None
         threshold, _gate_reason = self.effective_threshold(symbol)
         if abs(pred) < threshold:
             return 0.0, None
