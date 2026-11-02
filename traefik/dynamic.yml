@@ -1,0 +1,15 @@
+# Traefik dynamic configuration (hot-reloaded by the in-stack Traefik).
+# Used by docker-compose.yml and portainer/stack.yml via providers.file.
+tls:
+  options:
+    modern:
+      minVersion: VersionTLS12
+      sniStrict: true
+      cipherSuites:                   # TLS 1.2 suites; TLS 1.3 suites are always secure
+        - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305
+        - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+      curvePreferences: [X25519, CurveP256]

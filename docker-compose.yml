@@ -1,0 +1,118 @@
+# PCBP production stack: Traefik v3 (HTTPS + Let's Encrypt) in front of the
+# PCBP container (bot loop + dashboard). See docs/deploy-docker.md.
+#
+#   1. Point your domain's DNS (A/AAAA) at this server; open 80/443 (TCP+UDP).
+#   2. cp .env.example .env → set DOMAIN, ACME_EMAIL, DASHBOARD_USERS. An
+#      unedited copy refuses to render (the :? guards below fire). Keep
+#      comments on their own lines — inline comments after "KEY=" become the
+#      key's VALUE through compose's env_file parser (NEX-38 class bug).
+#   3. docker compose up -d --build
+#
+# The dashboard has NO built-in auth: it is published ONLY through Traefik,
+# behind the mandatory dash-auth basicauth middleware + TLS. The bot container
+# publishes no ports at all.
+
+name: pcbp
+
+services:
+  traefik:
+    image: traefik:v3.6          # floating 3.6 patch tag; needs >= 3.6.1 on Docker Engine 29+ (API negotiation fix)
+    restart: unless-stopped
+    command:
+      - --global.checkNewVersion=false
+      - --global.sendAnonymousUsage=false
+      - --log.level=INFO
+      - --accesslog=true
+      - --accesslog.format=json
+      - --accesslog.fields.headers.defaultmode=drop      # never log cookies or auth headers
+      - --api.dashboard=false
+      - --ping=true
+      # Entry points: 80 only redirects, 443 serves (HTTP/1.1, HTTP/2 and HTTP/3)
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.web.http.redirections.entrypoint.permanent=true
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http3=true
+      - --entrypoints.websecure.http.tls=true
+      - --entrypoints.websecure.transport.respondingTimeouts.readTimeout=120s
+      - --entrypoints.websecure.transport.respondingTimeouts.idleTimeout=180s
+      # Providers: only containers that opt in via labels, on the proxy network
+      - --providers.docker=true
+      - --providers.docker.exposedByDefault=false
+      - --providers.docker.network=pcbp_proxy
+      - --providers.file.filename=/etc/traefik/dynamic.yml
+      - --providers.file.watch=true
+      # Let's Encrypt (TLS challenge: no open port 80 ACME path needed)
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL:?set ACME_EMAIL in .env}
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.le.acme.tlschallenge=true
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"           # HTTP/3
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - letsencrypt:/letsencrypt
+    networks: [proxy]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  app:
+    build:
+      context: .
+    image: pcbp/pcbp:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # environment: wins over env_file → the container can never inherit a
+      # stray value from an unedited or commented .env.
+      PCBP_ROLE: all
+      PCBP_OFFLINE: auto
+      PCBP_DASHBOARD_HOST: 0.0.0.0        # explicit: the container binds all interfaces; exposure is gated by Traefik basicauth + TLS
+      PCBP_DASHBOARD_PORT: "8501"
+      PCBP_CONFIG: /app/config/config.yaml
+      PCBP_DATA_DIR: /app/data
+    volumes:
+      - pcbp_data:/app/data               # journal, model checkpoints, risk latch — back this up
+      - ./config.yaml:/app/config/config.yaml:ro
+    networks: [proxy]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      traefik:
+        condition: service_started
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=pcbp_proxy
+      - traefik.http.routers.pcbp-dash.rule=Host(`${DOMAIN:?set DOMAIN in .env}`)
+      - traefik.http.routers.pcbp-dash.entrypoints=websecure
+      - traefik.http.routers.pcbp-dash.tls.certresolver=le
+      - traefik.http.routers.pcbp-dash.tls.options=modern@file
+      - traefik.http.routers.pcbp-dash.middlewares=dash-auth
+      # htpasswd output uses single $ — pass it through RAW. Compose re-escapes
+      # to $$ in `docker compose config` output and the engine de-escapes when
+      # applying the label (verified empirically against compose v5.6.1).
+      # Multiple users: comma-separated, quoted whole: "u1:h1,u2:h2".
+      - traefik.http.middlewares.dash-auth.basicauth.users=${DASHBOARD_USERS:?set DASHBOARD_USERS in .env — htpasswd -nbB user 'pass' — single $, comma-separate multiple users}
+      - traefik.http.middlewares.dash-auth.basicauth.removeheader=true
+      - traefik.http.services.pcbp-dash.loadbalancer.server.port=8501
+      - traefik.http.services.pcbp-dash.loadbalancer.healthcheck.path=/healthz
+      - traefik.http.services.pcbp-dash.loadbalancer.healthcheck.interval=15s
+
+networks:
+  proxy:
+    name: pcbp_proxy
+
+volumes:
+  pcbp_data:
+    name: pcbp_data             # fixed name: same data whatever the stack is called (CLI or Portainer)
+  letsencrypt:
+    name: pcbp_letsencrypt
