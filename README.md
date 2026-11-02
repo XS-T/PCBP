@@ -86,7 +86,8 @@ pcbp/
   tuner.py     GLM live tuning loop (backoff, never blocks learning)
   synth.py     seeded synthetic markets for reproducible tests
   bench.py     multi-seed benchmark + regime-shift stress harness
-  cli.py       run / backtest / bench / accuracy / live-check / reset-kill
+  regression.py one-command regression gate (pytest + floors + golden)
+  cli.py       run / backtest / bench / regression / accuracy / live-check / reset-kill
 tests/         pytest suite (config, model, engine, risk, glm, tuner, bench, cli)
 ```
 
@@ -99,6 +100,68 @@ coverage run -m pytest && coverage report
 ```
 
 CI runs the full test matrix on every PR (see `.github/workflows/ci.yml`).
+
+## Regression gate (lock behavior in CI)
+
+The pytest suite pins mechanics; the regression gate additionally pins the
+bot's **learned behavior** — accuracy floors and a golden-state baseline —
+so a change that keeps every unit test green but quietly shifts what the
+bot actually does still fails CI.
+
+One command, stages in order, exit code = pass/fail:
+
+```bash
+scripts/regression.sh          # or: pcbp regression    (same thing)
+pcbp regression --skip-pytest  # bench + regime-shift gates only
+```
+
+| Stage | What it checks | Floor |
+|---|---|---|
+| 1. pytest | full test suite | all green |
+| 2. bench gate | 3 seeds × 2000 bars (isolated cold starts) | mean > 52% AND every seed > 50% |
+| 3. regime-shift gate | seed 7, calm→violent market flip (1000+1000 bars) | post-shift accuracy > 50% |
+| 4. golden-state | seeded runs vs committed baseline `tests/golden_baseline.json` | within ±1.0pp |
+
+Everything uses temp dirs — the repo's `data/` (live bot memory) is never
+touched. Measured total runtime: **~1–2 min** (pytest ~40s, bench ~2.3s,
+shift ~0.8s); the CI job is hard-capped at 12 min.
+
+**Threshold provenance** (measured 2026-11-01, Python 3.13.5 / numpy 2.5.4;
+three consecutive runs bit-identical — the harness is deterministic):
+
+- bench (seeds 11,22,33 × 2000 bars): mean **60.12%**, stdev 1.40pp,
+  per-seed 61.55 / 60.07 / 58.75 → floors 52% / 50% sit ≥ 8pp below
+  measured
+- regime-shift (seed 7): post-shift **64.60%** → floor 50% sits 14.6pp
+  below measured
+
+`tests/test_regression.py` re-verifies these margins on every run
+(measured ≥ floor + 2pp), so thresholds can never silently drift above
+the measured distribution.
+
+### When the gate fails
+
+1. **pytest stage** — a real test regression; fix the code, not the test.
+2. **bench / regime-shift floor** — accuracy dropped below a floor that
+   measured ≥ 8pp margin. Something changed learning behavior: feature
+   engineering, learning-rate/self-tune logic, trade gating. Bisect with
+   `pcbp bench --bars 2000 --seeds 11,22,33` and `pcbp bench --shift-only`.
+3. **golden-state** — behavior moved by ≥ 1pp from the committed baseline.
+   If the change is **intentional** (an accepted model/feature change),
+   regenerate and review the diff:
+   ```bash
+   pytest tests/test_golden.py::regenerate_golden_baseline
+   git diff tests/golden_baseline.json   # explain the move in the PR
+   ```
+   If it is **not** intentional, treat it as a regression and bisect.
+   The strict comparison runs pinned to Python 3.13 (where the baseline
+   was measured) to avoid cross-version float-summation drift;
+   `PCBP_GOLDEN=1` forces it on, `0` off.
+
+Golden-state notes: accuracy tolerance is ±1.0 percentage point; trade
+counts carry ±3 (integer counts can wobble a bar or two across BLAS
+builds). Regeneration is always a deliberate, reviewed act — never commit
+a regenerated baseline just to make CI green.
 
 ## Status
 

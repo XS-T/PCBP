@@ -4,6 +4,7 @@ Usage:
   python -m pcbp run            --config config.yaml [--max-bars N] [--live-ack]
   python -m pcbp backtest       --bars 2000 --seed 42
   python -m pcbp accuracy       --report data/
+  python -m pcbp regression     [--skip-pytest]   (full regression gate)
   python -m pcbp live-check     --i-understand-live-risk   (explains interlocks)
   python -m pcbp reset-kill     (reset drawdown kill switch)
 """
@@ -234,6 +235,13 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def _cmd_regression(args: argparse.Namespace) -> int:
+    """Single regression gate: pytest + bench floor + regime-shift floor."""
+    from .regression import run_regression_gate
+
+    return run_regression_gate(skip_pytest=args.skip_pytest)
+
+
 def _cmd_accuracy(args: argparse.Namespace) -> int:
     cfg = BotConfig.load(args.config)
     engine = TradingEngine(cfg, PaperBroker())
@@ -302,6 +310,16 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--shift-only", dest="regime_shift_only", action="store_true", help="skip plain benchmark")
     bp.add_argument("--json", action="store_true")
     bp.set_defaults(func=_cmd_bench)
+
+    rg = sub.add_parser(
+        "regression",
+        help="full regression gate: pytest + bench floor + regime-shift floor",
+    )
+    rg.add_argument(
+        "--skip-pytest", action="store_true",
+        help="skip the pytest stage (bench + shift gates only)",
+    )
+    rg.set_defaults(func=_cmd_regression)
 
     acc = sub.add_parser("accuracy", help="print current model accuracy report")
     acc.add_argument("--config", default="config.yaml")
