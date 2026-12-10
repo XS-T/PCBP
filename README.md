@@ -96,6 +96,9 @@ pcbp/
   synth.py     seeded synthetic markets for reproducible tests
   bench.py     multi-seed benchmark + regime-shift stress harness
   dashboard.py  local read-only web dashboard (stdlib, loopback default)
+  dashboard.py local read-only web dashboard (stdlib, loopback default)
+  cli.py       run / backtest / bench / accuracy / dashboard / live-check / reset-kill
+tests/         pytest suite (config, model, engine, risk, glm, tuner, bench, dashboard, cli)
   regression.py one-command regression gate (pytest + floors + golden)
   cli.py        run / backtest / bench / regression / dashboard / accuracy / live-check / reset-kill
 tests/         pytest suite (config, model, engine, risk, glm, tuner, bench, dashboard, regression, cli)
@@ -121,6 +124,50 @@ CI runs the full test matrix plus a regression-gate job on every PR (see `.githu
 **Long runs.** `pcbp run --loop` persists memory continuously and exits cleanly on Ctrl-C, resuming where it left off. Journal growth is bounded by trade/veto event rate, not bar count. Model checkpoints and rolling windows are atomic writes — a crash mid-write never corrupts prior memory.
 
 **Secrets.** Only ever in `.env` (loaded automatically from the directory you run `pcbp` from) or real environment variables; environment variables win. Never in config files, never committed. Live trading additionally requires all four interlocks (see above).
+```
+
+CI runs the full test matrix plus a regression-gate job on every PR (see `.github/workflows/ci.yml`).
+
+## Operating PCBP (production notes)
+
+**Where state lives.** Everything the bot remembers is under `data_dir` (default `data/`): `journal.jsonl` (append-only event log — trades, vetoes, bad bars, GLM events; not every bar), `window_<SYMBOL>.json` (rolling price windows, capped at 600 bars), `models/` checkpoints, and `risk_state.json` (kill-switch latch). Nothing else writes to disk; `data/` is git-ignored, so back it up if you care about learned state. Deleting `data/` = cold restart; the bot re-learns from scratch.
+
+**Watch the kill switch.** A 20% drawdown latches the kill switch: the bot stops trading (learning continues) until a human runs `pcbp reset-kill`. If a long-running bot goes quiet, check `pcbp dashboard` — the badge is front and centre — or `data/risk_state.json`.
+
+**Long runs.** `pcbp run --loop` persists memory continuously and exits cleanly on Ctrl-C, resuming where it left off. Journal growth is bounded by trade/veto event rate, not bar count. Model checkpoints and rolling windows are atomic writes — a crash mid-write never corrupts prior memory.
+
+**Secrets.** Only ever in `.env` (loaded automatically from the directory you run `pcbp` from) or real environment variables; environment variables win. Never in config files, never committed. Live trading additionally requires all four interlocks (see above).
+
+## Docker / Portainer / Traefik (production deployment)
+
+PCBP ships as one hardened container (bot loop + dashboard, supervised by an
+entrypoint that forwards SIGTERM cleanly) with three deployment variants:
+
+- **A — `docker-compose.yml`** (repo on host, builds locally, Traefik v3 in-stack with Let's Encrypt TLS-challenge),
+- **B — `portainer/stack.yml`** (fresh host via Portainer, prebuilt image, own Traefik),
+- **C — `portainer/stack-existing-traefik.yml`** (your already-running Traefik via `TRAEFIK_NETWORK`/`TRAEFIK_ENTRYPOINT`/`TRAEFIK_CERTRESOLVER`).
+
+```bash
+cp .env.example .env        # set DOMAIN, ACME_EMAIL, DASHBOARD_USERS
+docker compose up -d --build
+```
+
+Key properties: image is multi-stage, non-root, read-only rootfs, `cap_drop: ALL`,
+`no-new-privileges`; only the `pcbp_data` volume is writable; container
+`HEALTHCHECK` and Traefik both probe `/healthz`; `docker stop` gets a clean
+SIGTERM drain that persists learned memory. All three variants share the
+fixed-name volumes `pcbp_data` / `pcbp_letsencrypt`, so you can move between
+CLI compose and Portainer without cold-restarting the bot.
+
+> ⚠️ **Dashboard exposure.** The dashboard has **no built-in auth** and binds
+> loopback-only on bare metal. In a container it must bind `0.0.0.0`, so the
+> packaging publishes it *only* through Traefik + TLS + the mandatory
+> `dash-auth` basic-auth middleware — never expose the container port
+> directly, and never deploy without `DASHBOARD_USERS` set.
+
+Full guides — including migrating an existing bare-metal `data/` into the
+volume, backups, custom config under Portainer CE, and per-variant env
+reference — are in **[docs/deploy-docker.md](docs/deploy-docker.md)**.
 
 **What "production-ready" means here.** Paper-first by design, honest accuracy reporting against the 95% north-star, fee-aware trade gating, CI-enforced regression thresholds on learning quality, and a security-audited codebase ([NEX-69](https://github.com/XS-T/PCBP/pull/6): all 10 findings closed). The remaining known gap is live-feed wiring — the Alpaca client is implemented and interlocked but needs board-provided paper keys to exercise the real feed.
 
@@ -198,5 +245,6 @@ a regenerated baseline just to make CI green.
 - [x] Security audit + regression test handoff
 - [x] Frontend dashboard (local, read-only, loopback)
 - [x] Production readiness pass (this release: v0.2.0 — packaging honesty, clean first-run UX, ops docs)
+- [x] Docker / Portainer / Traefik packaging (compose + 2 Portainer stacks, hardened image, GHCR publish)
 
 **Not financial advice. Paper-first by design. Use at your own risk.**

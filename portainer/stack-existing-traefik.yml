@@ -1,0 +1,54 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  Portainer stack: PCBP behind a Traefik you ALREADY run on this host.
+#
+#  Set TRAEFIK_NETWORK to the Docker network your Traefik watches, and
+#  TRAEFIK_ENTRYPOINT / TRAEFIK_CERTRESOLVER to the names in your Traefik
+#  config. Your Traefik must be >= 3.6.1 if the host runs Docker Engine 29+.
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  app:
+    image: ${APP_IMAGE:?Set APP_IMAGE, e.g. ghcr.io/xs-t/pcbp:latest}
+    restart: unless-stopped
+    environment:
+      PCBP_ROLE: all
+      PCBP_OFFLINE: auto
+      PCBP_DASHBOARD_HOST: 0.0.0.0
+      PCBP_DASHBOARD_PORT: "8501"
+      PCBP_CONFIG: /app/config/config.yaml
+      PCBP_DATA_DIR: /app/data
+      ALPACA_API_KEY_ID: ${ALPACA_API_KEY_ID:-}
+      ALPACA_API_SECRET_KEY: ${ALPACA_API_SECRET_KEY:-}
+      ZAI_API_KEY: ${ZAI_API_KEY:-}
+      PCBP_ALLOW_LIVE: ""
+    volumes:
+      - pcbp_data:/app/data
+    networks: [traefik]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}
+      - traefik.http.routers.pcbp-dash.rule=Host(`${DOMAIN:?Set DOMAIN}`)
+      - traefik.http.routers.pcbp-dash.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.pcbp-dash.tls=true
+      - traefik.http.routers.pcbp-dash.tls.certresolver=${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      - traefik.http.routers.pcbp-dash.middlewares=dash-auth,dash-compress
+      - traefik.http.middlewares.dash-auth.basicauth.users=${DASHBOARD_USERS:?Set DASHBOARD_USERS}
+      - traefik.http.middlewares.dash-auth.basicauth.removeheader=true
+      - traefik.http.middlewares.dash-compress.compress=true
+      - traefik.http.middlewares.dash-compress.compress.excludedcontenttypes=text/event-stream
+      - traefik.http.services.pcbp-dash.loadbalancer.server.port=8501
+      - traefik.http.services.pcbp-dash.loadbalancer.healthcheck.path=/healthz
+      - traefik.http.services.pcbp-dash.loadbalancer.healthcheck.interval=15s
+
+networks:
+  traefik:
+    name: ${TRAEFIK_NETWORK:-traefik}
+    external: true
+
+volumes:
+  pcbp_data:
+    name: pcbp_data             # fixed name: same data whatever the stack is called (CLI or Portainer)
