@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -60,7 +61,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     print(f"[pcbp] engine ready: {len(engine.models)} model(s) loaded from memory")
 
     if args.loop:
-        return _run_loop(cfg, engine, broker, glm, args)
+        return _run_loop(cfg, engine, broker, glm, args, offline=isinstance(broker, PaperBroker))
     return _run_batch(cfg, engine, broker, args)
 
 
@@ -97,7 +98,7 @@ def _run_batch(cfg, engine, broker, args) -> int:
     return 0
 
 
-def _run_loop(cfg, engine, broker, glm, args) -> int:
+def _run_loop(cfg, engine, broker, glm, args, offline: bool = False) -> int:
     """Continuous mode: poll every poll_seconds, feed new bars, learn forever.
 
     Honours --max-iterations (0 = unlimited). Exits cleanly on Ctrl-C,
@@ -110,7 +111,15 @@ def _run_loop(cfg, engine, broker, glm, args) -> int:
     import time as _time
 
     from .alpaca import AlpacaClient
+    from .control import Controller, start_api
     from .tuner import GLMTuner
+
+    # Control API (off unless a port AND a token are configured; see pcbp/control.py)
+    ctl = Controller(cfg, engine, broker, offline=offline)
+    api = start_api(ctl, getattr(args, "api_host", "127.0.0.1"), getattr(args, "api_port", 0),
+                    os.environ.get("PCBP_API_TOKEN", ""))
+    if ctl.state.paused:
+        print("[pcbp] trading is PAUSED (control.json) — still learning; resume from the hub")
 
     tuner: GLMTuner | None = None
     if glm is not None and glm.available:
@@ -160,17 +169,21 @@ def _run_loop(cfg, engine, broker, glm, args) -> int:
                         new = next_synthetic_bars(sym, window, k)
                 except Exception as e:  # noqa: BLE001 — loop must survive bad ticks
                     print(f"[pcbp] {sym}: feed error: {e}")
+                    ctl.health.error(f"{sym}: feed error: {e}")
                     continue
                 for bar in new:
                     try:
-                        if isinstance(broker, PaperBroker):
-                            broker.mark_price(sym, bar.close)
-                        engine.on_bar(sym, bar)
+                        with ctl.lock:  # the control API reads/changes the engine between bars
+                            if isinstance(broker, PaperBroker):
+                                broker.mark_price(sym, bar.close)
+                            engine.on_bar(sym, bar)
                         last_ts[sym] = bar.ts
                     except Exception as e:  # noqa: BLE001 — F4: one broker/trade error must not kill the loop
                         print(f"[pcbp] {sym}: bar skipped (broker/engine error): {e}")
+                        ctl.health.error(f"{sym}: bar skipped: {e}")
                         continue
             iterations += 1
+            ctl.health.iterations, ctl.health.last_iteration_at = iterations, _time.time()
             if tuner is not None:
                 try:
                     applied = tuner.maybe_poll()
@@ -185,9 +198,12 @@ def _run_loop(cfg, engine, broker, glm, args) -> int:
                     f"acc {rep['aggregate_directional_accuracy']:.2%} | "
                     f"trades {rep['trades']} | updates {rep['learning_updates']}"
                 )
-            _time.sleep(cfg.poll_seconds)
+            ctl.wake.wait(cfg.poll_seconds)  # a control change wakes the loop early
+            ctl.wake.clear()
     except KeyboardInterrupt:
         print("\n[pcbp] interrupted — persisting memory before exit")
+    if api is not None:
+        api.shutdown()
     report = engine.accuracy_report()
     print(json.dumps(report, indent=2))
     return 0
@@ -309,6 +325,10 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--loop", action="store_true", help="continuous mode: poll forever")
     run_p.add_argument("--max-iterations", type=int, default=0, help="loop iterations (0=unlimited)")
     run_p.add_argument("--i-understand-live-risk", action="store_true")
+    run_p.add_argument("--api-port", type=int, default=int(os.environ.get("PCBP_API_PORT", "0") or 0),
+                       help="control API port for the hub (0=off; also needs PCBP_API_TOKEN)")
+    run_p.add_argument("--api-host", default=os.environ.get("PCBP_API_HOST", "127.0.0.1"),
+                       help="control API bind address (default 127.0.0.1; containers use 0.0.0.0 on a private network)")
     run_p.set_defaults(func=_cmd_run)
 
     bt = sub.add_parser("backtest", help="offline seeded backtest on synthetic bars")

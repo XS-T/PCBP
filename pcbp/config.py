@@ -109,6 +109,10 @@ class BotConfig:
     alpaca_data_url: str = "https://data.alpaca.markets"
 
     # --- learning ---
+    # "neural": online neural network with a linear skip path (default). "linear": the original ridge model.
+    # Switching either way backs up the old checkpoints to data/models/backup/ and migrates them.
+    model_type: str = "neural"
+    nn_hidden: list[int] = field(default_factory=lambda: [16, 8])
     learning_rate: float = 0.02
     learning_rate_decay: float = 0.9995
     horizon_bars: int = 5
@@ -126,6 +130,16 @@ class BotConfig:
     fee_aware_gating: bool = True        # scale the trade threshold with costs + edge
     min_edge_margin: float = 0.0002      # require EV beyond break-even by 2 bps
     gate_warmup_outcomes: int = 50       # rolling outcomes required before gating engages
+    # --- predictions first ---
+    # No buying on a coin until its model's predictions have proven accurate: enough graded outcomes, and a
+    # direction hit rate above a coin flip both recently and overall. Selling an existing position is always
+    # allowed. Each coin unlocks on its own; the journal records every lock/unlock.
+    lock_trading_until_proven: bool = True
+    unlock_min_outcomes: int = 1000      # graded predictions first (1000 one-minute bars is about 17 hours)
+    unlock_min_accuracy: float = 0.53    # rolling direction accuracy needed (0.5 = coin flip)
+    # every closed trade also teaches the model (features at entry -> real after-fee result)
+    learn_from_trades: bool = True
+    trade_lesson_weight: float = 3.0
 
     # --- risk ---
     max_position_fraction: float = 0.10  # max fraction of equity per symbol
@@ -162,6 +176,22 @@ class BotConfig:
         _clamp01("max_position_fraction")
         _clamp01("max_drawdown_fraction")
         _clamp01("min_edge_margin")
+        try:
+            self.unlock_min_outcomes = max(0, int(self.unlock_min_outcomes))
+        except (TypeError, ValueError):
+            self.unlock_min_outcomes = 1000
+        try:
+            acc = float(self.unlock_min_accuracy)
+        except (TypeError, ValueError):
+            acc = 0.53
+        self.unlock_min_accuracy = acc if math.isfinite(acc) and 0.5 <= acc <= 0.9 else 0.53
+        try:
+            tw = float(self.trade_lesson_weight)
+        except (TypeError, ValueError):
+            tw = 3.0
+        self.trade_lesson_weight = tw if math.isfinite(tw) and 0.0 <= tw <= 10.0 else 3.0
+        self.lock_trading_until_proven = bool(self.lock_trading_until_proven)
+        self.learn_from_trades = bool(self.learn_from_trades)
         # min_equity: a nonsensical negative floor would disable the gate
         me = float(self.min_equity)
         self.min_equity = me if (math.isfinite(me) and me >= 0.0) else 0.0
@@ -175,6 +205,13 @@ class BotConfig:
         # poll_seconds: 0/negative = busy loop; floor at 1 second
         ps = float(self.poll_seconds)
         self.poll_seconds = ps if (math.isfinite(ps) and ps >= 1.0) else 60.0
+        mt = str(self.model_type).strip().lower()
+        self.model_type = mt if mt in ("neural", "linear") else "neural"
+        try:
+            hid = [int(h) for h in (self.nn_hidden or [])]
+        except (TypeError, ValueError):
+            hid = []
+        self.nn_hidden = hid if hid and len(hid) <= 4 and all(1 <= h <= 256 for h in hid) else [16, 8]
         # learning rates must stay sane even if hand-edited
         lr = float(self.learning_rate)
         self.learning_rate = min(max(lr, 1e-5), 0.2) if math.isfinite(lr) else 0.02

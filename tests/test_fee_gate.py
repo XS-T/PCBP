@@ -19,7 +19,8 @@ from pcbp.synth import synthetic_bars
 
 
 def _engine(tmp_path, **overrides):
-    ov = {"data_dir": str(tmp_path), "symbols": ["T/USD"]}
+    # the fee gate alone: no predictions-first lockout, and trades don't teach (so learning is identical)
+    ov = {"data_dir": str(tmp_path), "symbols": ["T/USD"], "lock_trading_until_proven": False, "learn_from_trades": False}
     ov.update(overrides)
     cfg = BotConfig.load(None, overrides=ov)
     return cfg, TradingEngine(cfg, PaperBroker(), persist_interval=10_000)
@@ -98,6 +99,9 @@ def test_high_fee_raises_threshold(tmp_path):
 # end-to-end effects
 # ---------------------------------------------------------------------
 
+FEE_ONLY = {"lock_trading_until_proven": False, "learn_from_trades": False}
+
+
 def test_learning_is_independent_of_trading(tmp_path):
     """Identical data, gate on vs off: the model must learn identically
     (accuracy and outcomes equal) because learning never depends on
@@ -121,9 +125,9 @@ def test_gate_fewer_trades_and_not_worse_return_long_run():
     -0.65% -> +0.10% mean return.)"""
     off = run_benchmark(
         n_bars=8000, seeds=[101, 202],
-        config_overrides={"fee_aware_gating": False},
+        config_overrides={"fee_aware_gating": False, **FEE_ONLY},
     )
-    on = run_benchmark(n_bars=8000, seeds=[101, 202])
+    on = run_benchmark(n_bars=8000, seeds=[101, 202], config_overrides=FEE_ONLY)
     assert on.mean_trades < off.mean_trades / 5  # >=5x fewer trades
     # accuracy untouched: learning identical
     assert on.mean_accuracy == off.mean_accuracy

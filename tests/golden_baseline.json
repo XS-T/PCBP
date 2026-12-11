@@ -6,17 +6,17 @@
       11
     ],
     "bars": 2000,
-    "directional_accuracy": 0.6155,
-    "rolling_accuracy": 0.615,
-    "trades": 12
+    "directional_accuracy": 0.6287,
+    "rolling_accuracy": 0.61,
+    "trades": 8
   },
   "regime_shift": {
     "seed": 7,
     "pre_bars": 1000,
     "post_bars": 1000,
-    "pre_shift_accuracy": 0.6108,
-    "post_shift_accuracy": 0.646,
-    "post_shift_rolling_min": 0.56,
-    "trades": 70
+    "pre_shift_accuracy": 0.6222,
+    "post_shift_accuracy": 0.638,
+    "post_shift_rolling_min": 0.55,
+    "trades": 77
   }
 }
