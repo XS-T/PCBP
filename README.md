@@ -6,7 +6,7 @@ A self-learning Python crypto trading bot that **starts in Alpaca paper trading 
 
 ## What it does
 
-- **Self-learning, with or without AI.** An online (incremental) ridge-SGD model learns from every bar — no GPU, no retraining jobs, no AI key required. Learning never stops.
+- **Self-learning, with or without AI.** An online neural network learns from every bar — no GPU, no retraining jobs, no AI key required. Learning never stops. (The original linear model is still available: `model_type: linear`.)
 - **It remembers.** Model weights, normalisation state, per-symbol bar windows and a journal persist to disk (`data/`); restart the bot and it continues where it left off.
 - **Alpaca paper-first.** Default mode is paper. Live mode requires four interlocks simultaneously (config + env + CLI flag + signed acknowledgement file). Anything missing → silent fallback to paper with a logged reason.
 - **Optional Z.AI GLM-5.3 assist.** When enabled and keyed, GLM-5.3 reviews aggregate performance stats and proposes *bounded* hyperparameter tweaks (clamped to safe ranges; malformed advice is discarded). The bot's learning never depends on it.
@@ -79,6 +79,33 @@ glm:
 
 GLM receives only aggregate performance statistics — never keys, never raw credentials. Its advice is JSON with hard clamps (`lr multiplier 0.5–2.0`, `l2 1e-6–1e-1`, `confidence threshold 5e-4–1e-2`); anything outside range or unparseable is discarded. Without a key the bot keeps learning exactly the same way.
 
+## The model: an online neural network
+
+Each coin has its own model, and it learns from every prediction the moment the real outcome is known:
+
+```
+prediction = w·z + b  +  y_scale × network(z)        z = the 12 features, standardised on the fly
+                                                     network = 12 → 16 → 8 tanh units
+```
+
+- **Linear skip path:** the `w·z + b` part is exactly the old linear model, trained the same way, with the same self-tuning.
+- **The network** learns what a straight line can't: curves and interactions, like momentum that only matters when volatility is low.
+  - **Units:** it works in units of a typical move (`y_scale`), since raw 1-minute returns are too small to learn from.
+  - **Training:** RMSprop steps, with its own light regularisation.
+  - **Unlearning:** in a hostile stretch, the self-tuner shrinks its output layer to unlearn.
+- **Safety:** errors are clipped, non-finite inputs are skipped, every weight matrix is bounded, and NaN or wrong-shape checkpoints are rejected.
+
+On PCBP's benchmark (3 seeds × 2,000 bars), direction accuracy is 61.2% for the network vs 60.1% for the linear model, and 65.2% vs 64.6% after a regime shift. On a curved pattern a straight line can't see, it's 87% vs 47% (`tests/test_neural.py`).
+
+**Existing models migrate automatically, with a backup.** On start, an old linear checkpoint is:
+1. copied untouched to `data/models/backup/model_<coin>.linear-before-neural.<time>.json` (it never overwrites, and keeps the file's permissions);
+2. converted: its weights, standardisation, learning rate, regularisation and full track record carry over. The network's output starts at zero, so **the migrated model predicts exactly what the old one did**. It then learns more from there;
+3. saved straight away, with a `model_migrated` entry in the journal.
+
+**Going back:** set `model_type: linear` in `config.yaml`. The neural checkpoint is backed up the same way, and its linear path becomes the linear model. You can also copy a backup file back over `model_<coin>.json` with the bot stopped.
+
+Settings (`config.yaml`): `model_type: neural | linear` and `nn_hidden: [16, 8]` (up to 4 layers of 1–256 units).
+
 ## Architecture
 
 ```
@@ -86,6 +113,7 @@ pcbp/
   config.py    layered config + live interlocks
   features.py  scale-free feature engineering (12 dims)
   model.py     online ridge-SGD learner + self-tuning + persistence (v3)
+  neural.py    online neural network (default): linear skip path + 16-8 tanh network, migrates linear models
   memory.py    journal + rolling windows + model checkpoints
   engine.py    decision loop: predict → risk gate → execute → learn
   risk.py      position caps, drawdown kill-switch
@@ -143,6 +171,12 @@ of its own:
 cp .env.example .env        # add Alpaca paper keys (optional: empty = offline simulator)
 docker compose up -d --build
 ```
+
+**Control API** (optional, off by default): `PCBP_API_PORT` + `PCBP_API_TOKEN`
+start a token-protected JSON API in the bot loop that the Predictions Bot hub
+uses to show and control PCBP (pause/resume trading while it keeps learning,
+kill switch, close positions, bounded overrides). See
+[docs/deploy-docker.md](docs/deploy-docker.md#control-api-used-by-the-predictions-bot-hub).
 
 Key properties: image is multi-stage, non-root, read-only rootfs, `cap_drop: ALL`,
 `no-new-privileges`; only the `pcbp_data` volume is writable; container

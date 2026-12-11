@@ -40,6 +40,28 @@ removes none. With no Alpaca keys the container runs the offline paper
 simulator (`PCBP_OFFLINE=auto`): it boots safely with zero secrets — but then
 it learns from simulated prices, not real ones.
 
+## Control API (used by the Predictions Bot hub)
+
+The bot loop can expose a small JSON control API for a trusted controller on
+a private network. It is **off** unless both are set:
+
+```
+PCBP_API_PORT=8502
+PCBP_API_TOKEN=<random secret, 16+ characters>
+PCBP_API_HOST=0.0.0.0      # inside a container on the private bots network only
+```
+
+Every request except `GET /healthz` needs `X-Internal-Token: <token>`. It
+reads live engine state (`/api/status`, `/api/journal`, `/api/validate`) and
+can change only bounded things (`/api/control/pause`, `/kill`, `/close`,
+`/overrides`). While paused, the bot keeps predicting and learning but places
+no orders. The kill switch is the same persisted latch the drawdown guard uses,
+and every change is journaled with who made it. State lives in
+`<data_dir>/control.json`. Never publish this port.
+
+The combined stack in XS-T/Predictions-Bot runs PCBP with `PCBP_ROLE=bot` and
+this API; the hub is then PCBP's only dashboard.
+
 ## Variant A — docker compose (repo on the host)
 
 ```bash

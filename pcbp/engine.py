@@ -26,6 +26,7 @@ from .config import BAR_INTERVALS, BotConfig, TradingMode
 from .features import Bar, build_features
 from .memory import Memory
 from .model import OnlineModel
+from .neural import NeuralOnlineModel
 from .risk import RiskGate, TradeIntention
 
 
@@ -77,6 +78,9 @@ class TradingEngine:
         # Benchmarks set this high: backtests are reproducible from seeds,
         # so per-bar fsync is pure overhead there.
         self.persist_interval = max(1, persist_interval) if persist_interval else 1
+        # Set by the control API (pcbp.control): while paused the bot keeps predicting and LEARNING from every
+        # matured prediction, but places no orders.
+        self.trading_paused = False
         self._persist_counter = 0
 
         self.memories: dict[str, Memory] = {}
@@ -85,13 +89,13 @@ class TradingEngine:
         for sym in config.symbols:
             mem = Memory(config.data_dir, sym)
             self.memories[sym] = mem
-            model = mem.load_model()
+            # an existing checkpoint of the other kind is backed up and migrated (see Memory.load_model)
+            model = mem.load_model(config.model_type, tuple(config.nn_hidden))
             if model is None:
-                model = OnlineModel(
-                    learning_rate=config.learning_rate,
-                    lr_decay=config.learning_rate_decay,
-                    l2_reg=config.l2_reg,
-                )
+                kw = dict(learning_rate=config.learning_rate, lr_decay=config.learning_rate_decay,
+                          l2_reg=config.l2_reg)
+                model = (NeuralOnlineModel(hidden=tuple(config.nn_hidden), **kw) if config.model_type == "neural"
+                         else OnlineModel(**kw))
             self.models[sym] = model
             self.windows[sym] = [Bar.from_dict(d) for d in mem.load_window()]
             # restore unmatured predictions so restarts keep their learning signal
@@ -193,6 +197,9 @@ class TradingEngine:
                 horizon_bars=self.cfg.horizon_bars,
             )
         )
+
+        if self.trading_paused:
+            return {"action": "paused", "predicted_return": pred}
 
         try:
             acct = self.broker.get_account()

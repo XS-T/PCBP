@@ -120,7 +120,7 @@ class OnlineModel:
         """Predict next-horizon log-return (does not train)."""
         z = self._standardise(np.asarray(x, dtype=float), update=False)
         self.stats.n_predictions += 1
-        return float(np.dot(self.w, z) + self.b)
+        return self.predict_scaled(z)
 
     def predict_scaled(self, z: np.ndarray) -> float:
         return float(np.dot(self.w, z) + self.b)
@@ -142,13 +142,7 @@ class OnlineModel:
         pred = self.predict_scaled(z)
         err = float(np.clip(actual - pred, -5.0, 5.0))
 
-        # gradient of 0.5*(err^2) + 0.5*l2*||w||^2
-        self.w += self.lr * (err * z - self.l2_reg * self.w)
-        self.b += self.lr * err
-        # safety: bound the weight vector (guards against pathological runs)
-        w_norm = float(np.linalg.norm(self.w))
-        if w_norm > 50.0:
-            self.w *= 50.0 / w_norm
+        self._apply_gradient(z, err)
 
         self.lr = max(self.lr * self.lr_decay, self.lr_floor)
         self.stats.n_updates += 1
@@ -175,6 +169,19 @@ class OnlineModel:
 
         return {"err": float(err), "pred": pred, "hit": bool(hit)}
 
+    def _apply_gradient(self, z: np.ndarray, err: float) -> None:
+        """One SGD step. The neural model (pcbp.neural) overrides this to train its network too."""
+        # gradient of 0.5*(err^2) + 0.5*l2*||w||^2
+        self.w += self.lr * (err * z - self.l2_reg * self.w)
+        self.b += self.lr * err
+        # safety: bound the weight vector (guards against pathological runs)
+        w_norm = float(np.linalg.norm(self.w))
+        if w_norm > 50.0:
+            self.w *= 50.0 / w_norm
+
+    def _shrink(self, factor: float) -> None:
+        self.w *= factor
+
     # ------------------------------------------------------------------
     def _self_tune(self) -> None:
         """Online hyperparameter self-tuning (no AI needed).
@@ -194,7 +201,7 @@ class OnlineModel:
             return
         if acc < 0.45:
             self.l2_reg = min(self.l2_reg * 1.5, 1e-1)
-            self.w *= 0.98
+            self._shrink(0.98)
             # re-energise: adaptation requires headroom, not a frozen lr
             self.lr = min(max(self.lr * 1.5, self.lr_floor), self.base_lr)
         elif acc < 0.50:
@@ -228,6 +235,7 @@ class OnlineModel:
         s = self.stats
         return {
             "version": self.VERSION,
+            "kind": "linear",
             "saved_at": time.time(),
             "n_features": self.n_features,
             "w": self.w.tolist(),
