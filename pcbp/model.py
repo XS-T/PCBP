@@ -41,6 +41,10 @@ class ModelStats:
     # ONLY source of rolling accuracy — see model VERSION 3 notes below
     recent_outcomes: deque = field(default_factory=deque)
     accuracy_history: list[float] = field(default_factory=list)
+    # lessons from the bot's own closed trades (see OnlineModel.learn_from_trade)
+    trade_lessons: int = 0
+    trade_wins: int = 0
+    trade_net_sum: float = 0.0
 
     @property
     def recent_correct(self) -> int:
@@ -169,6 +173,26 @@ class OnlineModel:
 
         return {"err": float(err), "pred": pred, "hit": bool(hit)}
 
+    def learn_from_trade(self, x: np.ndarray, realized: float, weight: float = 3.0) -> dict | None:
+        """A closed trade as a lesson: the features the bot saw when it bought, and what the round trip really
+        earned after fees (log return). Weighted (default 3x a normal outcome) because it is a real result, not a
+        hypothetical. It does not touch the prediction track record (accuracy, self-tuning) or the normaliser."""
+        xv = np.asarray(x, dtype=float)
+        if xv.shape != (self.n_features,) or not np.all(np.isfinite(xv)) or not math.isfinite(realized):
+            return None
+        w = min(max(float(weight), 0.0), 10.0)
+        if w == 0.0:
+            return None
+        z = self._standardise(xv, update=False)
+        pred = self.predict_scaled(z)
+        err = float(np.clip(realized - pred, -5.0, 5.0))
+        self._apply_gradient(z, float(np.clip(err * w, -5.0, 5.0)))
+        s = self.stats
+        s.trade_lessons += 1
+        s.trade_wins += int(realized > 0)
+        s.trade_net_sum += float(realized)
+        return {"predicted": pred, "realized": realized, "weight": w}
+
     def _apply_gradient(self, z: np.ndarray, err: float) -> None:
         """One SGD step. The neural model (pcbp.neural) overrides this to train its network too."""
         # gradient of 0.5*(err^2) + 0.5*l2*||w||^2
@@ -250,6 +274,9 @@ class OnlineModel:
             "f_count": self.f_count,
             "stats": {
                 "n_updates": s.n_updates,
+                "trade_lessons": s.trade_lessons,
+                "trade_wins": s.trade_wins,
+                "trade_net_sum": s.trade_net_sum,
                 "n_predictions": s.n_predictions,
                 "directional_hits": s.directional_hits,
                 "directional_misses": s.directional_misses,
@@ -307,6 +334,11 @@ class OnlineModel:
         s.mse_sum = float(st.get("mse_sum", 0.0))
         s.rolling_window = int(st.get("rolling_window", 200))
         s.accuracy_history = list(st.get("accuracy_history", []))
+        s.trade_lessons = int(st.get("trade_lessons", 0))
+        s.trade_wins = int(st.get("trade_wins", 0))
+        s.trade_net_sum = float(st.get("trade_net_sum", 0.0))
+        if not math.isfinite(s.trade_net_sum):
+            s.trade_net_sum = 0.0
         if "recent_outcomes" in st:
             s.recent_outcomes = deque(
                 (int(v) for v in st["recent_outcomes"] if v in (0, 1)),

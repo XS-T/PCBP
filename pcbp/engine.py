@@ -82,6 +82,8 @@ class TradingEngine:
         # matured prediction, but places no orders.
         self.trading_paused = False
         self._persist_counter = 0
+        self.open_trades: dict[str, dict] = {}   # entry of each open bot position (for trade lessons)
+        self._locked: dict[str, bool] = {}       # last journaled lock state per coin
 
         self.memories: dict[str, Memory] = {}
         self.models: dict[str, OnlineModel] = {}
@@ -98,6 +100,9 @@ class TradingEngine:
                          else OnlineModel(**kw))
             self.models[sym] = model
             self.windows[sym] = [Bar.from_dict(d) for d in mem.load_window()]
+            entry = mem.load_open_trade()
+            if entry is not None:
+                self.open_trades[sym] = entry
             # restore unmatured predictions so restarts keep their learning signal
             for pd in mem.load_pending():
                 try:
@@ -215,6 +220,10 @@ class TradingEngine:
         qty, side = self._decide(symbol, pred, acct.equity, position, bar.close, open_positions)
         if side is None:
             return {"action": "hold", "predicted_return": pred}
+        if side == "buy":
+            unlocked, why = self.trading_unlocked(symbol)
+            if not unlocked:
+                return {"action": "locked", "predicted_return": pred, "reasons": why}
 
         intention = TradeIntention(
             symbol=symbol,
@@ -243,6 +252,12 @@ class TradingEngine:
 
         order = self.broker.submit_order(symbol, qty, side)
         self.stats.trades += 1
+        if side == "buy":
+            self.open_trades[symbol] = {"features": feats.tolist(), "price": bar.close, "ts": bar.ts,
+                                        "predicted_return": pred}
+            self.memories[symbol].save_open_trade(self.open_trades[symbol])
+        else:
+            self.record_exit(symbol, bar.close, "signal", position_after=max(position - qty, 0.0), ts=bar.ts)
         self.memories[symbol].append_journal(
             {
                 "type": "trade",
@@ -255,6 +270,49 @@ class TradingEngine:
             }
         )
         return {"action": f"{side}", "qty": qty, "predicted_return": pred, "order": order}
+
+    # ------------------------------------------------------------------
+    def trading_unlocked(self, symbol: str) -> tuple[bool, list[str]]:
+        """Predictions first: may this coin open new positions? Records every change in the journal."""
+        if not self.cfg.lock_trading_until_proven:
+            return True, []
+        st = self.models[symbol].stats
+        n = st.directional_hits + st.directional_misses
+        why = []
+        if n < self.cfg.unlock_min_outcomes:
+            why.append(f"{n} of {self.cfg.unlock_min_outcomes} graded predictions")
+        if st.recent_total < min(st.rolling_window, 50) or st.rolling_accuracy < self.cfg.unlock_min_accuracy:
+            why.append(f"recent direction accuracy {st.rolling_accuracy:.1%} (needs {self.cfg.unlock_min_accuracy:.0%})")
+        if n and st.directional_accuracy <= 0.5:
+            why.append(f"overall direction accuracy {st.directional_accuracy:.1%} (needs above 50%)")
+        ok = not why
+        if self._locked.get(symbol) != (not ok):
+            self._locked[symbol] = not ok
+            self.memories[symbol].append_journal({"type": "trading_unlocked" if ok else "trading_locked",
+                                                  "symbol": symbol, "reasons": why,
+                                                  "rolling_accuracy": st.rolling_accuracy, "outcomes": n})
+        return ok, why
+
+    def record_exit(self, symbol: str, price: float, reason: str, position_after: float = 0.0,
+                    ts: float | None = None) -> dict | None:
+        """A closed (or partly closed) bot position teaches the model: the features it saw at entry, labelled with
+        the real round-trip result after fees on both sides."""
+        entry = self.open_trades.get(symbol)
+        if entry is None or not (math.isfinite(price) and price > 0):
+            return None
+        realized = math.log(price / entry["price"]) - 2.0 * self.cfg.fee_bps / 10_000.0
+        lesson = None
+        if self.cfg.learn_from_trades:
+            lesson = self.models[symbol].learn_from_trade(np.array(entry["features"]), realized,
+                                                          self.cfg.trade_lesson_weight)
+        self.memories[symbol].append_journal({"type": "trade_lesson", "symbol": symbol, "reason": reason,
+                                              "entry_price": entry["price"], "exit_price": price,
+                                              "realized_return": realized, "learned": lesson is not None,
+                                              "held_seconds": (ts if ts is not None else time.time()) - float(entry.get("ts", 0))})
+        if position_after <= 1e-9:
+            self.open_trades.pop(symbol, None)
+            self.memories[symbol].save_open_trade(None)
+        return lesson
 
     # ------------------------------------------------------------------
     def effective_threshold(self, symbol: str) -> tuple[float, str]:

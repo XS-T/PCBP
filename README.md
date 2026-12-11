@@ -97,6 +97,21 @@ prediction = w·z + b  +  y_scale × network(z)        z = the 12 features, stan
 
 On PCBP's benchmark (3 seeds × 2,000 bars), direction accuracy is 61.2% for the network vs 60.1% for the linear model, and 65.2% vs 64.6% after a regime shift. On a curved pattern a straight line can't see, it's 87% vs 47% (`tests/test_neural.py`).
 
+**Predictions first, then trading.** A coin can't buy until its model's predictions have proven accurate:
+- at least 1,000 graded predictions (about 17 hours of 1-minute bars);
+- 53%+ direction accuracy on recent ones;
+- above 50% overall.
+
+Until then it keeps predicting and learning but places no buys. Selling a position it already holds is always allowed. Each coin unlocks on its own, and the journal records every lock and unlock. Settings: `lock_trading_until_proven`, `unlock_min_outcomes`, `unlock_min_accuracy`.
+
+**It learns from its trades too.** When a position closes (on a sell signal, or closed from the hub), the model gets a lesson: what it saw when it bought, labelled with the real round-trip result after fees on both sides.
+- **Weight:** 3× a normal outcome, because it's a real result (`trade_lesson_weight`).
+- **Kept apart:** lessons don't touch the prediction track record, so they can't inflate the accuracy that unlocks trading.
+- **Survives restarts:** an open position's entry is saved, so it still teaches after a restart.
+- **Turning it off:** `learn_from_trades: false`.
+
+**Effect on PCBP's benchmark:** fewer, later trades (8/9/0 per seed vs 23/27/9), because buying waits for proof. Mean direction accuracy is about the same (61.3% vs 61.2%). Post-shift accuracy is 63.8% vs 65.2%: trade lessons from before the shift take a little longer to unlearn.
+
 **Existing models migrate automatically, with a backup.** On start, an old linear checkpoint is:
 1. copied untouched to `data/models/backup/model_<coin>.linear-before-neural.<time>.json` (it never overwrites, and keeps the file's permissions);
 2. converted: its weights, standardisation, learning rate, regularisation and full track record carry over. The network's output starts at zero, so **the migrated model predicts exactly what the old one did**. It then learns more from there;

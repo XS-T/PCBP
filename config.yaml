@@ -26,6 +26,14 @@ l2_reg: 0.0001
 confidence_threshold: 0.0012
 accuracy_target: 0.95
 
+# predictions first: no buying on a coin until its predictions have proven accurate
+lock_trading_until_proven: true
+unlock_min_outcomes: 1000
+unlock_min_accuracy: 0.53
+# every closed trade also teaches the model (what it saw at entry -> real result after fees)
+learn_from_trades: true
+trade_lesson_weight: 3.0
+
 # risk
 max_position_fraction: 0.10
 max_drawdown_fraction: 0.20

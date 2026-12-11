@@ -123,7 +123,7 @@ def test_engine_restarts_with_memory(tmp_path):
 
 def test_engine_vetoes_when_kill_switch_active(tmp_path):
     cfg = BotConfig(symbols=["BTC/USD"], data_dir=str(tmp_path),
-                    confidence_threshold=0.0)
+                    confidence_threshold=0.0, lock_trading_until_proven=False)
     broker = PaperBroker()
     engine = TradingEngine(cfg, broker)
     # force kill switch by simulating a huge drawdown

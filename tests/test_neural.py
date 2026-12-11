@@ -118,5 +118,6 @@ def test_config_validates_model_settings():
 
 def test_linear_model_behaviour_is_unchanged():
     """model_type: linear must still behave bit-for-bit like before the network existed (old golden: 61.55%)."""
-    r = run_benchmark(n_bars=2000, seeds=[11], config_overrides={"model_type": "linear"})
+    r = run_benchmark(n_bars=2000, seeds=[11], config_overrides={"model_type": "linear", "lock_trading_until_proven": False,
+                                                                 "learn_from_trades": False})
     assert r.seeds[0].directional_accuracy == pytest.approx(0.6155, abs=1e-4)

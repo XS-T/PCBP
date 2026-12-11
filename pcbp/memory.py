@@ -131,6 +131,27 @@ class Memory:
     def pending_path(self) -> Path:
         return self.root / f"pending_{self._symbol_key}.json"
 
+    def open_trade_path(self) -> Path:
+        return self.root / f"open_trade_{self._symbol_key}.json"
+
+    def save_open_trade(self, entry: dict | None) -> None:
+        """The bot's open position's entry (features it saw, price, time), so the closing trade can teach."""
+        if entry is None:
+            self.open_trade_path().unlink(missing_ok=True)
+        else:
+            self._atomic_write_json(self.open_trade_path(), entry)
+
+    def load_open_trade(self) -> dict | None:
+        p = self.open_trade_path()
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        ok = (isinstance(d, dict) and isinstance(d.get("features"), list)
+              and all(isinstance(v, (int, float)) and math.isfinite(v) for v in d["features"])
+              and isinstance(d.get("price"), (int, float)) and math.isfinite(d["price"]) and d["price"] > 0)
+        return d if ok else None
+
     def save_pending(self, pendings: list[dict]) -> None:
         self._atomic_write_json(self.pending_path(), {"pending": pendings})
 

@@ -26,6 +26,14 @@ Thresholds are EMPIRICALLY GROUNDED (never guessed):
     regime-shift seed=7, 1000+1000 bars:
         post-shift accuracy 65.20% (pre 62.22%, worst rolling 56.00%)
 
+  re-measured 2026-12-11 with predictions-first trading (no buying until a
+  coin has 1000 graded predictions at 53%+ recent accuracy) and closed trades
+  teaching the model (the new defaults):
+
+    bench 3 seeds x 2000 bars: mean 61.31%, per-seed 62.87 / 62.21 / 58.85
+        (trades 8 / 9 / 0, down from 23 / 27 / 9: buying waits for proof)
+    regime-shift seed=7: post-shift accuracy 63.80% (worst rolling 55.00%)
+
   Policy (per task spec): the gate enforces the spec floors exactly
   (mean > 52%, every seed > 50%, post-shift > 50%) — thresholds are the
   floors, never above them — and the floors must sit at least 2pp below

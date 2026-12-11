@@ -221,7 +221,7 @@ def test_f4_broker_error_does_not_kill_loop(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "config.yaml").write_text(
         "symbols: ['BTC/USD']\ntrading_mode: paper\npoll_seconds: 1\n"
-        "confidence_threshold: 0.0001\nfee_aware_gating: false\n"
+        "confidence_threshold: 0.0001\nfee_aware_gating: false\nlock_trading_until_proven: false\n"
     )
     import pcbp.cli as cli
     from pcbp.cli import main as cli_main

@@ -19,7 +19,8 @@ from pcbp.paper import PaperBroker
 
 @pytest.fixture()
 def cfg(tmp_path):
-    return BotConfig(data_dir=str(tmp_path / "data"), symbols=["BTC/USD"])
+    # trading mechanics under test, not the predictions-first lockout (tests/test_trade_learning.py)
+    return BotConfig(data_dir=str(tmp_path / "data"), symbols=["BTC/USD"], lock_trading_until_proven=False)
 
 
 def _run_bars(cfg, n=400):

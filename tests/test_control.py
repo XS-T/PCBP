@@ -23,6 +23,7 @@ TOKEN = "t" * 32
 def _cfg(tmp_path, **kw):
     cfg = BotConfig(symbols=["BTC/USD"], data_dir=str(tmp_path / "data"), **kw)
     cfg.fee_aware_gating = False  # trade on the static threshold so the tests can observe orders
+    cfg.lock_trading_until_proven = False  # (the predictions-first lockout is tested in test_trade_learning.py)
     return cfg
 
 

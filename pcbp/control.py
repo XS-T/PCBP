@@ -169,6 +169,9 @@ class Controller:
                 try:
                     self.broker.close_position(s)
                     results[s] = {"ok": True}
+                    window = self.engine.windows.get(s) or []
+                    if window:  # the close still teaches, at the last price the bot saw
+                        self.engine.record_exit(s, float(window[-1].close), f"closed by {by}", ts=float(window[-1].ts))
                 except Exception as e:  # noqa: BLE001 — report, never crash the API
                     results[s] = {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
             self._journal("close", by, results=results)
@@ -195,6 +198,9 @@ class Controller:
                                "network_share": round(m.network_share(), 4) if hasattr(m, "network_share") else None,
                                "migrated_from": getattr(m, "migrated_from", None),
                                "directional_accuracy": s.directional_accuracy, "rolling_accuracy": s.rolling_accuracy,
+                               "trading_unlocked": self.engine.trading_unlocked(sym)[0],
+                               "lock_reasons": self.engine.trading_unlocked(sym)[1],
+                               "trade_lessons": s.trade_lessons, "trade_wins": s.trade_wins,
                                "outcomes": s.directional_hits + s.directional_misses,
                                "accuracy_history": list(s.accuracy_history)[-200:]}
             prices = {sym: [b.close for b in w[-120:]] for sym, w in eng.windows.items()}
@@ -229,8 +235,9 @@ class Controller:
         now = time.time()
         checks = []
 
-        def add(name, ok, detail):
-            checks.append({"name": name, "ok": bool(ok), "detail": detail})
+        def add(name, ok, detail, level=None):
+            checks.append({"name": name, "ok": bool(ok), "detail": detail,
+                           "level": level or ("ok" if ok else "fail")})
 
         it_age = now - s["loop"]["last_iteration_at"] if s["loop"]["last_iteration_at"] else None
         add("Bot loop running", it_age is not None and it_age < 3 * self.cfg.poll_seconds + 30,
@@ -248,6 +255,17 @@ class Controller:
         ra = [m["rolling_accuracy"] for m in s["models"].values() if m["outcomes"] >= 50]
         add("Recent direction accuracy above a coin flip", bool(ra) and min(ra) > 0.5,
             ", ".join(f"{k} {m['rolling_accuracy']:.1%}" for k, m in s["models"].items()) or "not enough outcomes yet")
+        if self.cfg.lock_trading_until_proven:
+            unlocked = [k for k, m in s["models"].items() if m.get("trading_unlocked")]
+            add("Predictions proven (trading unlocked)", bool(unlocked),
+                (f"unlocked: {', '.join(unlocked)}; " if unlocked else "")
+                + "; ".join(f"{k} waiting: {', '.join(m.get('lock_reasons') or [])}"
+                            for k, m in s["models"].items() if not m.get("trading_unlocked")),
+                level=None if unlocked else "warn")
+        lessons = sum(m.get("trade_lessons", 0) for m in s["models"].values())
+        add("Learning from its trades", True,
+            f"{lessons} closed trades learned from" if self.cfg.learn_from_trades else "off (learn_from_trades: false)",
+            level="ok")
         add("Broker reachable", "error" not in s["account"],
             s["account"].get("error") or f"{s['account'].get('mode')} account, equity {s['account'].get('equity', 0):,.2f}")
         add("Real market data (not the offline simulator)", not self.offline,
@@ -262,7 +280,7 @@ class Controller:
         except OSError:
             writable = False
         add("Memory folder writable", writable, str(self.cfg.data_dir))
-        return {"ok": all(c["ok"] for c in checks), "checks": checks, "at": now}
+        return {"ok": all(c["level"] != "fail" for c in checks), "checks": checks, "at": now}
 
 
 def make_handler(ctl: Controller, token: str):
