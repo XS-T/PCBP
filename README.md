@@ -124,32 +124,38 @@ CI runs the full test matrix plus a regression-gate job on every PR (see `.githu
 
 **Secrets.** Only ever in `.env` (loaded automatically from the directory you run `pcbp` from) or real environment variables; environment variables win. Never in config files, never committed. Live trading additionally requires all four interlocks (see above).
 
-## Docker / Portainer / Traefik (production deployment)
+## Docker / Portainer (production deployment)
 
 PCBP ships as one hardened container (bot loop + dashboard, supervised by an
-entrypoint that forwards SIGTERM cleanly) with three deployment variants:
+entrypoint that forwards SIGTERM cleanly). It runs on a private Docker network
+called `bots`, shared with CPTB and the Predictions Bot, with no reverse proxy
+of its own:
 
-- **A — `docker-compose.yml`** (repo on host, builds locally, Traefik v3 in-stack with Let's Encrypt TLS-challenge),
-- **B — `portainer/stack.yml`** (fresh host via Portainer, prebuilt image, own Traefik),
-- **C — `portainer/stack-existing-traefik.yml`** (your already-running Traefik via `TRAEFIK_NETWORK`/`TRAEFIK_ENTRYPOINT`/`TRAEFIK_CERTRESOLVER`).
+- **All three bots in one stack (recommended)** — the combined stack in
+  [XS-T/Predictions-Bot](https://github.com/XS-T/Predictions-Bot). The
+  Predictions Bot is the hub and the only container on Traefik; it serves this
+  dashboard at `https://<hub domain>/pcbp/` behind its login, and copies an
+  existing `pcbp_data` volume across once without touching the original.
+- **A — `docker-compose.yml`** (repo on host, builds locally),
+- **B — `portainer/stack.yml`** (Portainer, prebuilt image).
 
 ```bash
-cp .env.example .env        # set DOMAIN, ACME_EMAIL, DASHBOARD_USERS
+cp .env.example .env        # add Alpaca paper keys (optional: empty = offline simulator)
 docker compose up -d --build
 ```
 
 Key properties: image is multi-stage, non-root, read-only rootfs, `cap_drop: ALL`,
 `no-new-privileges`; only the `pcbp_data` volume is writable; container
-`HEALTHCHECK` and Traefik both probe `/healthz`; `docker stop` gets a clean
-SIGTERM drain that persists learned memory. All three variants share the
-fixed-name volumes `pcbp_data` / `pcbp_letsencrypt`, so you can move between
-CLI compose and Portainer without cold-restarting the bot.
+`HEALTHCHECK` probes `/healthz`; `docker stop` gets a clean SIGTERM drain that
+persists learned memory. Both variants share the fixed-name volume `pcbp_data`,
+so you can move between CLI compose, Portainer and the combined stack without
+cold-restarting the bot.
 
 > ⚠️ **Dashboard exposure.** The dashboard has **no built-in auth** and binds
-> loopback-only on bare metal. In a container it must bind `0.0.0.0`, so the
-> packaging publishes it *only* through Traefik + TLS + the mandatory
-> `dash-auth` basic-auth middleware — never expose the container port
-> directly, and never deploy without `DASHBOARD_USERS` set.
+> loopback-only on bare metal. In a container it must bind `0.0.0.0`, so both
+> variants publish it on the host's `127.0.0.1` only (SSH tunnel), and the
+> combined stack serves it only behind the hub's login. Never publish the
+> container port on `0.0.0.0`.
 
 Full guides — including migrating an existing bare-metal `data/` into the
 volume, backups, custom config under Portainer CE, and per-variant env
@@ -231,6 +237,6 @@ a regenerated baseline just to make CI green.
 - [x] Security audit + regression test handoff
 - [x] Frontend dashboard (local, read-only, loopback)
 - [x] Production readiness pass (this release: v0.2.0 — packaging honesty, clean first-run UX, ops docs)
-- [x] Docker / Portainer / Traefik packaging (compose + 2 Portainer stacks, hardened image, GHCR publish)
+- [x] Docker / Portainer packaging (compose + Portainer stack on the shared `bots` network, hardened image, GHCR publish)
 
 **Not financial advice. Paper-first by design. Use at your own risk.**
