@@ -191,6 +191,9 @@ class Controller:
             for sym, m in eng.models.items():
                 s = m.stats
                 models[sym] = {"n_updates": s.n_updates, "learning_rate": m.lr, "l2_reg": m.l2_reg,
+                               "kind": getattr(m, "KIND", "linear"), "hidden": list(getattr(m, "hidden", ()) or []),
+                               "network_share": round(m.network_share(), 4) if hasattr(m, "network_share") else None,
+                               "migrated_from": getattr(m, "migrated_from", None),
                                "directional_accuracy": s.directional_accuracy, "rolling_accuracy": s.rolling_accuracy,
                                "outcomes": s.directional_hits + s.directional_misses,
                                "accuracy_history": list(s.accuracy_history)[-200:]}

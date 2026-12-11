@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import tempfile
 from pathlib import Path
 import time
@@ -24,6 +25,7 @@ import numpy as np
 
 from .features import FEATURE_DIM
 from .model import OnlineModel
+from .neural import DEFAULT_HIDDEN, NeuralOnlineModel, model_kind
 
 # bar entries may use feed keys (t/o/h/l/c) or dataclass keys
 # (ts/open/high/low/close/volume) — Bar.from_dict accepts both, so must we
@@ -182,18 +184,52 @@ class Memory:
     def save_model(self, model: OnlineModel) -> None:
         self._atomic_write_json(self.checkpoint_path(), model.to_dict())
 
-    def load_model(self) -> OnlineModel | None:
+    def backup_dir(self) -> Path:
+        return self.models_dir / "backup"
+
+    def backup_checkpoint(self, reason: str) -> Path | None:
+        """Copy the current checkpoint to models/backup/ (never overwrites; keeps its permissions)."""
+        p = self.checkpoint_path()
+        if not p.exists():
+            return None
+        self.backup_dir().mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        dest = self.backup_dir() / f"{p.stem}.{reason}.{stamp}.json"
+        n = 1
+        while dest.exists():
+            dest = self.backup_dir() / f"{p.stem}.{reason}.{stamp}-{n}.json"
+            n += 1
+        shutil.copy2(p, dest)
+        return dest
+
+    def load_model(self, model_type: str | None = None, hidden: tuple[int, ...] | None = None) -> OnlineModel | None:
+        """Load this coin's model. With model_type ("neural" or "linear") a checkpoint of the other kind is
+        migrated: the original file is first copied to models/backup/, then converted. Linear -> neural keeps
+        everything it learned and predicts identically at first; neural -> linear keeps its linear path.
+        None = load whatever kind the file is."""
         p = self.checkpoint_path()
         if not p.exists():
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-            return OnlineModel.from_dict(data)
+            have = model_kind(data)
+            want = model_type or have
+            if want == "neural":
+                model = NeuralOnlineModel.from_dict(data, hidden or DEFAULT_HIDDEN)
+            else:
+                model = OnlineModel.from_dict(data)
         except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError):
             # F2/F3: a NaN or malformed checkpoint is discarded — the bot
             # starts from a fresh model instead of crashing forever or
             # poisoning every future prediction.
             return None
+        if want != have:
+            backup = self.backup_checkpoint(f"{have}-before-{want}")
+            self.save_model(model)  # write the migrated model straight away (the backup holds the original)
+            self.append_journal({"type": "model_migrated", "symbol": self.symbol, "from": have, "to": want,
+                                 "backup": str(backup.name) if backup else None,
+                                 "n_updates": model.stats.n_updates})
+        return model
 
     # ------------------------------------------------------------------
     # risk-state persistence (F5: kill switch must survive restarts)

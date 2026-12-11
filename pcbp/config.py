@@ -109,6 +109,10 @@ class BotConfig:
     alpaca_data_url: str = "https://data.alpaca.markets"
 
     # --- learning ---
+    # "neural": online neural network with a linear skip path (default). "linear": the original ridge model.
+    # Switching either way backs up the old checkpoints to data/models/backup/ and migrates them.
+    model_type: str = "neural"
+    nn_hidden: list[int] = field(default_factory=lambda: [16, 8])
     learning_rate: float = 0.02
     learning_rate_decay: float = 0.9995
     horizon_bars: int = 5
@@ -175,6 +179,13 @@ class BotConfig:
         # poll_seconds: 0/negative = busy loop; floor at 1 second
         ps = float(self.poll_seconds)
         self.poll_seconds = ps if (math.isfinite(ps) and ps >= 1.0) else 60.0
+        mt = str(self.model_type).strip().lower()
+        self.model_type = mt if mt in ("neural", "linear") else "neural"
+        try:
+            hid = [int(h) for h in (self.nn_hidden or [])]
+        except (TypeError, ValueError):
+            hid = []
+        self.nn_hidden = hid if hid and len(hid) <= 4 and all(1 <= h <= 256 for h in hid) else [16, 8]
         # learning rates must stay sane even if hand-edited
         lr = float(self.learning_rate)
         self.learning_rate = min(max(lr, 1e-5), 0.2) if math.isfinite(lr) else 0.02

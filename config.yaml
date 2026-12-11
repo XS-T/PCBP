@@ -15,6 +15,10 @@ alpaca_live_url: https://api.alpaca.markets
 alpaca_data_url: https://data.alpaca.markets
 
 # learning
+# neural = online neural network (default); linear = the original ridge model.
+# Switching backs up the old models to data/models/backup/ and migrates them (nothing learned is lost).
+model_type: neural
+nn_hidden: [16, 8]
 learning_rate: 0.02
 learning_rate_decay: 0.9995
 horizon_bars: 5

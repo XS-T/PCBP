@@ -17,6 +17,15 @@ Thresholds are EMPIRICALLY GROUNDED (never guessed):
     regime-shift seed=7, 1000+1000 bars:
         post-shift accuracy 64.60% (pre 61.08%, worst rolling 56.00%)
 
+  re-measured 2026-12-11 for the online neural network (model_type: neural,
+  the new default; the linear numbers above are unchanged and still pinned
+  by tests/test_neural.py::test_linear_model_behaviour_is_unchanged):
+
+    bench 3 seeds (11,22,33) x 2000 bars:
+        mean 61.24%, per-seed 62.56 / 62.31 / 58.85
+    regime-shift seed=7, 1000+1000 bars:
+        post-shift accuracy 65.20% (pre 62.22%, worst rolling 56.00%)
+
   Policy (per task spec): the gate enforces the spec floors exactly
   (mean > 52%, every seed > 50%, post-shift > 50%) — thresholds are the
   floors, never above them — and the floors must sit at least 2pp below
