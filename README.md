@@ -144,6 +144,12 @@ cp .env.example .env        # add Alpaca paper keys (optional: empty = offline s
 docker compose up -d --build
 ```
 
+**Control API** (optional, off by default): `PCBP_API_PORT` + `PCBP_API_TOKEN`
+start a token-protected JSON API in the bot loop that the Predictions Bot hub
+uses to show and control PCBP (pause/resume trading while it keeps learning,
+kill switch, close positions, bounded overrides). See
+[docs/deploy-docker.md](docs/deploy-docker.md#control-api-used-by-the-predictions-bot-hub).
+
 Key properties: image is multi-stage, non-root, read-only rootfs, `cap_drop: ALL`,
 `no-new-privileges`; only the `pcbp_data` volume is writable; container
 `HEALTHCHECK` probes `/healthz`; `docker stop` gets a clean SIGTERM drain that

@@ -77,6 +77,9 @@ class TradingEngine:
         # Benchmarks set this high: backtests are reproducible from seeds,
         # so per-bar fsync is pure overhead there.
         self.persist_interval = max(1, persist_interval) if persist_interval else 1
+        # Set by the control API (pcbp.control): while paused the bot keeps predicting and LEARNING from every
+        # matured prediction, but places no orders.
+        self.trading_paused = False
         self._persist_counter = 0
 
         self.memories: dict[str, Memory] = {}
@@ -193,6 +196,9 @@ class TradingEngine:
                 horizon_bars=self.cfg.horizon_bars,
             )
         )
+
+        if self.trading_paused:
+            return {"action": "paused", "predicted_return": pred}
 
         try:
             acct = self.broker.get_account()
