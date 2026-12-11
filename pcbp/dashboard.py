@@ -428,7 +428,7 @@ def serve(
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 — stdlib naming
             if self.path == "/healthz":
-                # Liveness probe for Docker HEALTHCHECK / Traefik / orchestrators.
+                # Liveness probe for Docker HEALTHCHECK / the hub / orchestrators.
                 # Liveness only by design: it never touches data_dir, so a broken
                 # or unreadable data directory still answers 200 (the dashboard is
                 # a viewer; readiness of the *view* is the "/" route's problem).

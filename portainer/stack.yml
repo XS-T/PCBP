@@ -1,60 +1,20 @@
 # ─────────────────────────────────────────────────────────────────────────────
-#  Portainer stack: PCBP + its own Traefik (HTTPS via Let's Encrypt) — FRESH
-#  setup. If this host already runs Traefik, use stack-existing-traefik.yml.
+#  Portainer stack: PCBP on its own (no Traefik).
 #
-#  Portainer → Stacks → Add stack → Web editor → paste this file.
-#  Then under "Environment variables" either click "Load variables from .env
-#  file" and pick portainer/stack.env.example (after filling it in), or add
-#  them by hand in the table.
+#  Portainer → Stacks → Add stack → Web editor → paste this file. Then under
+#  "Environment variables" click "Load variables from .env file" and pick
+#  portainer/stack.env.example (after filling it in), or add them by hand.
 #
-#  Works on Portainer CE: no build step, no .env file, no relative bind mounts
-#  (config comes from a named config object or defaults; compress middleware
-#  is inlined as a label because CE can't mount traefik/dynamic.yml).
+#  Runs on the private "bots" Docker network shared with CPTB and the
+#  Predictions Bot hub. The dashboard has NO built-in auth: it is published on
+#  the host's 127.0.0.1 only (SSH tunnel). To run all bots together with HTTPS
+#  and a login in front of this dashboard, use the combined stack in
+#  XS-T/Predictions-Bot (it serves this dashboard at /pcbp/).
+#
+#  Works on Portainer CE: no build step, no .env file, no relative bind mounts.
 # ─────────────────────────────────────────────────────────────────────────────
 
 services:
-  traefik:
-    image: traefik:v3.6          # needs >= 3.6.1 on Docker Engine 29+ (API negotiation fix)
-    restart: unless-stopped
-    command:
-      - --global.checkNewVersion=false
-      - --global.sendAnonymousUsage=false
-      - --log.level=INFO
-      - --accesslog=true
-      - --accesslog.format=json
-      - --accesslog.fields.headers.defaultmode=drop
-      - --api.dashboard=false
-      - --ping=true
-      - --entrypoints.web.address=:80
-      - --entrypoints.web.http.redirections.entrypoint.to=websecure
-      - --entrypoints.web.http.redirections.entrypoint.scheme=https
-      - --entrypoints.web.http.redirections.entrypoint.permanent=true
-      - --entrypoints.websecure.address=:443
-      - --entrypoints.websecure.http3=true
-      - --entrypoints.websecure.http.tls=true
-      - --entrypoints.websecure.transport.respondingTimeouts.readTimeout=120s
-      - --entrypoints.websecure.transport.respondingTimeouts.idleTimeout=180s
-      - --providers.docker=true
-      - --providers.docker.exposedByDefault=false
-      - --providers.docker.network=pcbp_proxy
-      - --certificatesresolvers.le.acme.email=${ACME_EMAIL:?Set ACME_EMAIL}
-      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
-      - --certificatesresolvers.le.acme.tlschallenge=true
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - letsencrypt:/letsencrypt
-    networks: [proxy]
-    security_opt: [no-new-privileges:true]
-    healthcheck:
-      test: ["CMD", "traefik", "healthcheck", "--ping"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-
   app:
     image: ${APP_IMAGE:?Set APP_IMAGE, e.g. ghcr.io/xs-t/pcbp:latest}
     restart: unless-stopped
@@ -69,36 +29,20 @@ services:
       ALPACA_API_SECRET_KEY: ${ALPACA_API_SECRET_KEY:-}
       ZAI_API_KEY: ${ZAI_API_KEY:-}
       PCBP_ALLOW_LIVE: ""
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"   # loopback only: the dashboard has no auth
     volumes:
       - pcbp_data:/app/data
-    networks: [proxy]
+    networks: [bots]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    labels:
-      - traefik.enable=true
-      - traefik.docker.network=pcbp_proxy
-      - traefik.http.routers.pcbp-dash.rule=Host(`${DOMAIN:?Set DOMAIN}`)
-      - traefik.http.routers.pcbp-dash.entrypoints=websecure
-      - traefik.http.routers.pcbp-dash.tls.certresolver=le
-      - traefik.http.routers.pcbp-dash.middlewares=dash-auth,dash-compress
-      - traefik.http.middlewares.dash-auth.basicauth.users=${DASHBOARD_USERS:?Set DASHBOARD_USERS — htpasswd -nbB user 'pass' — single $, comma-separate multiple users}
-      - traefik.http.middlewares.dash-auth.basicauth.removeheader=true
-      # compress inlined as a label (Portainer CE can't mount dynamic.yml);
-      # never compress text/event-stream
-      - traefik.http.middlewares.dash-compress.compress=true
-      - traefik.http.middlewares.dash-compress.compress.excludedcontenttypes=text/event-stream
-      - traefik.http.services.pcbp-dash.loadbalancer.server.port=8501
-      - traefik.http.services.pcbp-dash.loadbalancer.healthcheck.path=/healthz
-      - traefik.http.services.pcbp-dash.loadbalancer.healthcheck.interval=15s
 
 networks:
-  proxy:
-    name: pcbp_proxy
+  bots:
+    name: bots                  # fixed name, shared with CPTB and the Predictions Bot hub
 
 volumes:
   pcbp_data:
     name: pcbp_data             # fixed name: same data whatever the stack is called (CLI or Portainer)
-  letsencrypt:
-    name: pcbp_letsencrypt

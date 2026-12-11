@@ -19,7 +19,6 @@ data/
 config.yaml
 docker-compose*.yml
 portainer/
-traefik/
 docs/
 tests/
 scripts/
