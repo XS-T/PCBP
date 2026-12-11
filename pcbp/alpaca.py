@@ -152,7 +152,7 @@ class AlpacaClient:
 
     # ------------------------------------------------------------------
     def get_bars(
-        self, symbol: str, timeframe: str = "1Min", limit: int = 200
+        self, symbol: str, timeframe: str = "1Min", limit: int = 200, start: float | None = None
     ) -> list[dict]:
         """Fetch recent bars from the Alpaca crypto market-data API (v1beta3).
 
@@ -165,6 +165,10 @@ class AlpacaClient:
             f"&timeframe={urllib.parse.quote(str(timeframe), safe='')}"
             f"&limit={int(limit)}"
         )
+        if start is not None:  # without it Alpaca returns today's bars only
+            import datetime as _dt
+            path += "&start=" + urllib.parse.quote(
+                _dt.datetime.fromtimestamp(float(start), tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), safe="")
         try:
             resp = self._request("GET", path, base=self.cfg.alpaca_data_url)
         except AlpacaError:

@@ -134,6 +134,12 @@ def _run_loop(cfg, engine, broker, glm, args, offline: bool = False) -> int:
             f"after >= {tuner.min_updates} learning updates"
         )
 
+    if cfg.multi_timeframe and isinstance(broker, AlpacaClient):
+        # the slow candle sizes (1h, 4h, 1d) from Alpaca, so they don't need weeks of 1-minute bars to warm up
+        for sym in cfg.symbols:
+            got = engine.seed_mtf(sym, lambda tf, start, s=sym: broker.get_bars(s, timeframe=tf, limit=200, start=start))
+            print(f"[pcbp] multi-timeframe view for {sym}: " + ", ".join(f"{k} {v}" for k, v in got.items()))
+
     iterations = 0
     last_ts: dict[str, float] = {s: 0.0 for s in cfg.symbols}
     print(

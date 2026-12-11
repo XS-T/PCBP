@@ -91,6 +91,9 @@ class OnlineModel:
         lr_floor: float = 0.002,
     ) -> None:
         self.n_features = n_features
+        # inputs the linear path learns from: all of them, except inputs added later (the multi-timeframe view),
+        # which only the neural network uses — on the plain SGD path they added noise and cost accuracy
+        self.n_linear = n_features
         self.rng = np.random.default_rng(seed)
         self.w = np.zeros(n_features, dtype=float)
         self.b = 0.0
@@ -102,7 +105,8 @@ class OnlineModel:
         # online standardisation state
         self.f_mean = np.zeros(n_features, dtype=float)
         self.f_m2 = np.zeros(n_features, dtype=float)
-        self.f_count = 1e-4
+        # per-feature sample counts (equal for every feature unless inputs were added later: expand_features)
+        self.f_count = np.full(n_features, 1e-4)
         self.stats = ModelStats()
         self.tuned_at = 0
         self._tune_counter = 0
@@ -114,7 +118,7 @@ class OnlineModel:
             delta = x - self.f_mean
             self.f_mean += delta / self.f_count
             self.f_m2 += delta * (x - self.f_mean)
-        var = self.f_m2 / max(self.f_count - 1.0, 1.0)
+        var = self.f_m2 / np.maximum(self.f_count - 1.0, 1.0)
         z = (x - self.f_mean) / np.sqrt(var + 1e-8)
         # hard bound keeps any early-sample degenerate scaling from exploding
         return np.clip(z, -10.0, 10.0)
@@ -196,15 +200,35 @@ class OnlineModel:
     def _apply_gradient(self, z: np.ndarray, err: float) -> None:
         """One SGD step. The neural model (pcbp.neural) overrides this to train its network too."""
         # gradient of 0.5*(err^2) + 0.5*l2*||w||^2
-        self.w += self.lr * (err * z - self.l2_reg * self.w)
+        self._linear_step(z, err)
         self.b += self.lr * err
         # safety: bound the weight vector (guards against pathological runs)
         w_norm = float(np.linalg.norm(self.w))
         if w_norm > 50.0:
             self.w *= 50.0 / w_norm
 
+    def _linear_step(self, z: np.ndarray, err: float) -> None:
+        if self.n_linear >= self.n_features:
+            self.w += self.lr * (err * z - self.l2_reg * self.w)
+        else:
+            k = self.n_linear
+            self.w[:k] += self.lr * (err * z[:k] - self.l2_reg * self.w[:k])
+
     def _shrink(self, factor: float) -> None:
         self.w *= factor
+
+    def expand_features(self, n: int) -> int:
+        """Add inputs (e.g. the multi-timeframe view) without losing anything learned: the new inputs start with
+        zero weight, so predictions are unchanged until they prove useful, and get their own normaliser counts."""
+        k = int(n) - self.n_features
+        if k <= 0:
+            return 0
+        self.w = np.r_[self.w, np.zeros(k)]
+        self.f_mean = np.r_[self.f_mean, np.zeros(k)]
+        self.f_m2 = np.r_[self.f_m2, np.zeros(k)]
+        self.f_count = np.r_[self.f_count, np.full(k, 1e-4)]
+        self.n_features = int(n)
+        return k
 
     # ------------------------------------------------------------------
     def _self_tune(self) -> None:
@@ -262,6 +286,7 @@ class OnlineModel:
             "kind": "linear",
             "saved_at": time.time(),
             "n_features": self.n_features,
+            "n_linear": self.n_linear,
             "w": self.w.tolist(),
             "b": self.b,
             "lr": self.lr,
@@ -271,7 +296,8 @@ class OnlineModel:
             "l2_reg": self.l2_reg,
             "f_mean": self.f_mean.tolist(),
             "f_m2": self.f_m2.tolist(),
-            "f_count": self.f_count,
+            # one number while every input has the same count (the original format), else one per input
+            "f_count": float(self.f_count[0]) if np.all(self.f_count == self.f_count[0]) else self.f_count.tolist(),
             "stats": {
                 "n_updates": s.n_updates,
                 "trade_lessons": s.trade_lessons,
@@ -315,15 +341,21 @@ class OnlineModel:
         ):
             raise ValueError("checkpoint contains non-finite/wrong-shape values")
         m.w = w
+        m.n_linear = min(max(int(d.get("n_linear", m.n_features)), 1), m.n_features)
+        if m.n_linear < m.n_features:
+            m.w[m.n_linear:] = 0.0
         m.b = float(d["b"])
         m.lr = float(d.get("lr", m.base_lr))
         if not math.isfinite(m.lr):
             m.lr = m.base_lr
         m.f_mean = f_mean
         m.f_m2 = f_m2
-        m.f_count = float(d.get("f_count", 1.0))
-        if not math.isfinite(m.f_count) or m.f_count <= 0.0:
-            m.f_count = 1.0
+        fc = d.get("f_count", 1.0)
+        try:
+            fc = np.broadcast_to(np.asarray(fc, dtype=float), (m.n_features,)).copy()
+        except (TypeError, ValueError):
+            fc = np.ones(m.n_features)
+        m.f_count = np.where(np.isfinite(fc) & (fc > 0.0), fc, 1.0)
         st = d.get("stats", {})
         s = m.stats
         s.n_updates = int(st.get("n_updates", 0))

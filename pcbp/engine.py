@@ -23,7 +23,8 @@ import numpy as np
 from dataclasses import asdict
 
 from .config import BAR_INTERVALS, BotConfig, TradingMode
-from .features import Bar, build_features
+from .features import FEATURE_DIM, Bar, build_features
+from .mtf import MTF_DIM, TIMEFRAMES, MultiTimeframe
 from .memory import Memory
 from .model import OnlineModel
 from .neural import NeuralOnlineModel
@@ -84,6 +85,9 @@ class TradingEngine:
         self._persist_counter = 0
         self.open_trades: dict[str, dict] = {}   # entry of each open bot position (for trade lessons)
         self._locked: dict[str, bool] = {}       # last journaled lock state per coin
+        # inputs: its own bars' 12 features, plus the multi-timeframe view (5m..1d) when on
+        self.n_inputs = FEATURE_DIM + (MTF_DIM if config.multi_timeframe else 0)
+        self.mtf: dict[str, MultiTimeframe] = {}
 
         self.memories: dict[str, Memory] = {}
         self.models: dict[str, OnlineModel] = {}
@@ -92,14 +96,18 @@ class TradingEngine:
             mem = Memory(config.data_dir, sym)
             self.memories[sym] = mem
             # an existing checkpoint of the other kind is backed up and migrated (see Memory.load_model)
-            model = mem.load_model(config.model_type, tuple(config.nn_hidden))
+            model = mem.load_model(config.model_type, tuple(config.nn_hidden), self.n_inputs)
             if model is None:
                 kw = dict(learning_rate=config.learning_rate, lr_decay=config.learning_rate_decay,
-                          l2_reg=config.l2_reg)
+                          l2_reg=config.l2_reg, n_features=self.n_inputs)
                 model = (NeuralOnlineModel(hidden=tuple(config.nn_hidden), **kw) if config.model_type == "neural"
                          else OnlineModel(**kw))
+                model.n_linear = FEATURE_DIM  # the multi-timeframe inputs go to the network only
             self.models[sym] = model
             self.windows[sym] = [Bar.from_dict(d) for d in mem.load_window()]
+            self.mtf[sym] = MultiTimeframe.from_dict(mem.load_mtf(), self._horizon_seconds())
+            for b in self.windows[sym]:  # rebuild anything newer than the saved view from the saved bars
+                self.mtf[sym].add_bar(b.ts, b.open, b.high, b.low, b.close, b.volume)
             entry = mem.load_open_trade()
             if entry is not None:
                 self.open_trades[sym] = entry
@@ -134,6 +142,9 @@ class TradingEngine:
         self.stats.iterations += 1
         window = self.windows.setdefault(symbol, [])
         window.append(bar)
+        if self.cfg.multi_timeframe:
+            self.mtf.setdefault(symbol, MultiTimeframe(self._horizon_seconds())).add_bar(
+                bar.ts, bar.open, bar.high, bar.low, bar.close, bar.volume)
         if len(window) > 600:
             del window[: len(window) - 600]
 
@@ -155,6 +166,8 @@ class TradingEngine:
             self._persist_counter = 0
             mem = self.memories[symbol]
             mem.save_window([b.__dict__ for b in window])
+            if self.cfg.multi_timeframe and symbol in self.mtf:
+                mem.save_mtf(self.mtf[symbol].to_dict())
             mem.save_model(self.models[symbol])
             mem.save_pending(
                 [asdict(p) for p in self.pending if p.symbol == symbol]
@@ -173,7 +186,7 @@ class TradingEngine:
                 actual = math.log(max(bar.close, 1e-12) / max(p.price_at_predict, 1e-12))
                 # model.update skips non-finite inputs (F2); a None result
                 # means the entry was unusable — drop it either way.
-                res = model.update(np.array(p.features), actual)
+                res = model.update(self._inputs(p.features, model), actual)
                 if res is not None:
                     out.append({**res, "symbol": symbol})
             else:
@@ -188,6 +201,9 @@ class TradingEngine:
         feats = build_features(window)
         if feats is None:
             return {"action": "warmup", "predicted_return": 0.0}
+        if self.cfg.multi_timeframe:  # the same market on 5m, 15m, 1h, 4h and 1d candles, closed ones only
+            mtf = self.mtf.setdefault(symbol, MultiTimeframe(self._horizon_seconds()))
+            feats = np.r_[feats, mtf.features(bar.ts + self._horizon_seconds())]
 
         pred = model.predict(feats)
         horizon_seconds = self._horizon_seconds()
@@ -272,6 +288,29 @@ class TradingEngine:
         return {"action": f"{side}", "qty": qty, "predicted_return": pred, "order": order}
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _inputs(features, model) -> np.ndarray:
+        """Saved features from before the multi-timeframe view was added get its inputs as 0 (no opinion)."""
+        x = np.asarray(features, dtype=float)
+        if len(x) < model.n_features:
+            x = np.r_[x, np.zeros(model.n_features - len(x))]
+        return x
+
+    def seed_mtf(self, symbol: str, fetch) -> dict:
+        """Fill the slow candle sizes from Alpaca at start (fetch(timeframe, start) -> bar dicts), so 1h, 4h and
+        1d don't need days or weeks of 1-minute bars to warm up."""
+        names = {"5m": "5Min", "15m": "15Min", "1h": "1Hour", "4h": "4Hour", "1d": "1Day"}
+        out, view = {}, self.mtf.setdefault(symbol, MultiTimeframe(self._horizon_seconds()))
+        now = time.time()
+        for tf, sec in TIMEFRAMES.items():
+            try:
+                rows = fetch(names[tf], now - 125 * sec)
+                done = [r for r in rows if float(r.get("t", r.get("ts", 0))) + sec <= now]  # closed candles only
+                out[tf] = view.seed(tf, done)
+            except Exception as e:  # noqa: BLE001  (a size that can't be fetched just warms up from live bars)
+                out[tf] = f"failed: {type(e).__name__}"
+        return out
+
     def trading_unlocked(self, symbol: str) -> tuple[bool, list[str]]:
         """Predictions first: may this coin open new positions? Records every change in the journal."""
         if not self.cfg.lock_trading_until_proven:
@@ -303,8 +342,8 @@ class TradingEngine:
         realized = math.log(price / entry["price"]) - 2.0 * self.cfg.fee_bps / 10_000.0
         lesson = None
         if self.cfg.learn_from_trades:
-            lesson = self.models[symbol].learn_from_trade(np.array(entry["features"]), realized,
-                                                          self.cfg.trade_lesson_weight)
+            lesson = self.models[symbol].learn_from_trade(self._inputs(entry["features"], self.models[symbol]),
+                                                          realized, self.cfg.trade_lesson_weight)
         self.memories[symbol].append_journal({"type": "trade_lesson", "symbol": symbol, "reason": reason,
                                               "entry_price": entry["price"], "exit_price": price,
                                               "realized_return": realized, "learned": lesson is not None,
