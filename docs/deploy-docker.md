@@ -2,10 +2,12 @@
 
 **Running PCBP together with CPTB and the Predictions Bot?** Use the single
 combined stack in [XS-T/Predictions-Bot](https://github.com/XS-T/Predictions-Bot)
-(its `deploy/README.md`). The Predictions Bot is the hub: the only container on
-Traefik, serving PCBP's dashboard at `https://<hub domain>/pcbp/` behind the
-hub's login. That stack also copies your existing `pcbp_data` volume across
-once and leaves the original untouched.
+(its `deploy/README.md`) instead of these files. The Predictions Bot is the
+hub: the only container on Traefik and the one dashboard for all three bots.
+PCBP runs there as the trading loop only (`PCBP_ROLE=bot`) with its control API
+on the private `bots` network; its own dashboard isn't run. That stack also
+copies your existing `pcbp_data` volume across once and leaves the original
+untouched.
 
 On its own, PCBP ships two variants. Both run one hardened container (bot loop
 + dashboard supervised by `docker-entrypoint.sh`) on a private Docker network
@@ -25,9 +27,10 @@ bare-metal install. Nothing about the bot changes under Docker.
 > information-rich (positions, equity curve, journal, kill-switch state). In a
 > container it must bind `0.0.0.0` inside the container, so both variants
 > publish it on the host's **`127.0.0.1` only**: reach it with an SSH tunnel
-> (`ssh -L 8501:127.0.0.1:8501 you@host`), or run it behind the Predictions Bot
-> hub, which puts its own login in front. Don't change the port mapping to
-> `0.0.0.0` — anyone who can reach the host could read your trading data.
+> (`ssh -L 8501:127.0.0.1:8501 you@host`). For access from outside, use the
+> combined stack, where only the hub is exposed (Traefik, HTTPS, 2FA). Don't
+> change the port mapping to `0.0.0.0`: anyone who can reach the host could
+> read your trading data.
 
 ---
 
@@ -81,7 +84,13 @@ docker compose ps          # app "healthy"
 data under `/app/data`) and says so in the logs — safe to run without one.
 
 **Updating:** `git pull && docker compose up -d --build`. Learned state in
-`pcbp_data` survives; the update is a normal rolling restart.
+`pcbp_data` survives; the update is a normal rolling restart. Older model
+checkpoints are upgraded on start (linear → neural, 12 → 52 inputs), each
+backed up first to `models/backup/` in the volume.
+
+**First run:** expect no trades for about a day. Each coin needs 1,000 graded
+predictions with 53%+ recent accuracy before it can buy; the journal (and the
+dashboard) record when each coin unlocks.
 
 ## Variant B — Portainer
 
@@ -178,6 +187,7 @@ docker stop -t 30 <app-container> && docker inspect \
   --format '{{.State.ExitCode}}' <app-container>                     # 0 = clean SIGTERM drain
 ```
 
-CI (`.github/workflows/docker-publish.yml`) lints both variants on every
-PR and, on PRs, builds the image and runs exactly this boot + SIGTERM smoke
-under the same hardening flags.
+CI (`.github/workflows/docker-publish.yml`) lints both variants and runs the
+test suite first. On pull requests it then builds the image and runs exactly
+this boot + SIGTERM smoke under the same hardening flags, without publishing;
+pushes to `main` publish `ghcr.io/xs-t/pcbp:latest`.
