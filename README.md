@@ -97,6 +97,15 @@ prediction = w·z + b  +  y_scale × network(z)        z = the 12 features, stan
 
 On PCBP's benchmark (3 seeds × 2,000 bars), direction accuracy is 61.2% for the network vs 60.1% for the linear model, and 65.2% vs 64.6% after a regime shift. On a curved pattern a straight line can't see, it's 87% vs 47% (`tests/test_neural.py`).
 
+**It sees every candle size.** Alongside the 12 features from its own 1-minute bars, each prediction gets the same market on 5m, 15m, 1h, 4h and 1d candles (`pcbp/mtf.py`):
+- **What's measured:** for each size, momentum over 1, 4 and 16 candles, volatility, RSI, distance from the 20-candle average, position in the 20-candle range, and unusual volume. That's 40 more inputs.
+- **Where the candles come from:** they're built from PCBP's own bars as they arrive. When online, the slow sizes are filled from Alpaca at start, so 1d doesn't need weeks to warm up.
+- **No peeking:** only candles that had fully closed count, and a size with stale data gives no opinion.
+- **The network uses them, the linear part doesn't:** on the linear part they added noise and cost accuracy (55% in testing).
+- **Benchmark:** direction accuracy 68.7% vs 61.3% without the view; after a regime shift, 70.4% vs 63.8%.
+- **Existing models:** each is backed up (`model_<coin>.12-inputs-before-52.<time>.json`), then gains the 40 inputs at zero weight, so it predicts exactly as before and learns to use them from there.
+- **Setting:** `multi_timeframe: true`.
+
 **Predictions first, then trading.** A coin can't buy until its model's predictions have proven accurate:
 - at least 1,000 graded predictions (about 17 hours of 1-minute bars);
 - 53%+ direction accuracy on recent ones;

@@ -97,7 +97,7 @@ class NeuralOnlineModel(OnlineModel):
         """One online step. err = actual - prediction (already clipped)."""
         hs, _ = self._forward(z)
         # linear skip path: exactly the linear model's rule (plain SGD, self-tuned lr and l2)
-        self.w += self.lr * (err * z - self.l2_reg * self.w)
+        self._linear_step(z, err)
         self.b += self.lr * err
         # network: learns the error in units of a typical move, with RMSprop steps (online SGD alone is far too
         # slow to find interactions) and its own light l2 — the self-tuner's l2 (up to 0.1 in a noisy stretch)
@@ -126,6 +126,13 @@ class NeuralOnlineModel(OnlineModel):
             if n > 50.0:
                 vec *= 50.0 / n
 
+    def expand_features(self, n: int) -> int:
+        k = super().expand_features(n)
+        if k:  # new input rows of the first layer start at zero: the network's output is unchanged
+            self.W[0] = np.vstack([self.W[0], np.zeros((k, self.W[0].shape[1]))])
+            self.sq[0] = np.vstack([self.sq[0], np.zeros((k, self.sq[0].shape[1]))])
+        return k
+
     def _shrink(self, factor: float) -> None:
         """The self-tuner's "unlearn" when the world flips: shrink what feeds the output (the linear weights and
         the network's output layer). The hidden layers' features are kept, so it can re-learn quickly."""
@@ -153,7 +160,8 @@ class NeuralOnlineModel(OnlineModel):
         m = cls(n_features=lin.n_features, learning_rate=lin.base_lr, lr_decay=lin.lr_decay, l2_reg=lin.l2_reg,
                 seed=seed, lr_floor=lin.lr_floor, hidden=hidden, nn_learning_rate=nn_learning_rate)
         m.w, m.b, m.lr = lin.w.copy(), float(lin.b), float(lin.lr)
-        m.f_mean, m.f_m2, m.f_count = lin.f_mean.copy(), lin.f_m2.copy(), float(lin.f_count)
+        m.n_linear = lin.n_linear
+        m.f_mean, m.f_m2, m.f_count = lin.f_mean.copy(), lin.f_m2.copy(), np.array(lin.f_count, dtype=float).copy()
         m.stats = lin.stats
         m.migrated_from = f"linear v{OnlineModel.VERSION}"
         return m

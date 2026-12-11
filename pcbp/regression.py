@@ -34,6 +34,15 @@ Thresholds are EMPIRICALLY GROUNDED (never guessed):
         (trades 8 / 9 / 0, down from 23 / 27 / 9: buying waits for proof)
     regime-shift seed=7: post-shift accuracy 63.80% (worst rolling 55.00%)
 
+  re-measured 2026-12-11 with the multi-timeframe view (5m, 15m, 1h, 4h, 1d
+  candles built from the 1-minute bars, fed to the network only), the new
+  default:
+
+    bench 3 seeds x 2000 bars: mean 68.65%, per-seed 66.99 / 69.53 / 69.43
+        (trades 26 / 37 / 31)
+    regime-shift seed=7: post-shift accuracy 70.40%
+  (with the view fed to the linear path too it was 55.1% — see neural.py)
+
   Policy (per task spec): the gate enforces the spec floors exactly
   (mean > 52%, every seed > 50%, post-shift > 50%) — thresholds are the
   floors, never above them — and the floors must sit at least 2pp below

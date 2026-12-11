@@ -20,7 +20,8 @@ from pcbp.synth import synthetic_bars
 
 def _engine(tmp_path, **overrides):
     # the fee gate alone: no predictions-first lockout, and trades don't teach (so learning is identical)
-    ov = {"data_dir": str(tmp_path), "symbols": ["T/USD"], "lock_trading_until_proven": False, "learn_from_trades": False}
+    ov = {"data_dir": str(tmp_path), "symbols": ["T/USD"], "lock_trading_until_proven": False, "learn_from_trades": False,
+          "multi_timeframe": False}
     ov.update(overrides)
     cfg = BotConfig.load(None, overrides=ov)
     return cfg, TradingEngine(cfg, PaperBroker(), persist_interval=10_000)
@@ -99,7 +100,7 @@ def test_high_fee_raises_threshold(tmp_path):
 # end-to-end effects
 # ---------------------------------------------------------------------
 
-FEE_ONLY = {"lock_trading_until_proven": False, "learn_from_trades": False}
+FEE_ONLY = {"lock_trading_until_proven": False, "learn_from_trades": False, "multi_timeframe": False}
 
 
 def test_learning_is_independent_of_trading(tmp_path):

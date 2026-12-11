@@ -25,6 +25,7 @@ import numpy as np
 
 from .features import FEATURE_DIM
 from .model import OnlineModel
+from .mtf import MTF_DIM
 from .neural import DEFAULT_HIDDEN, NeuralOnlineModel, model_kind
 
 # bar entries may use feed keys (t/o/h/l/c) or dataclass keys
@@ -131,6 +132,18 @@ class Memory:
     def pending_path(self) -> Path:
         return self.root / f"pending_{self._symbol_key}.json"
 
+    def mtf_path(self) -> Path:
+        return self.root / f"mtf_{self._symbol_key}.json"
+
+    def save_mtf(self, state: dict) -> None:
+        self._atomic_write_json(self.mtf_path(), state)
+
+    def load_mtf(self) -> dict:
+        try:
+            return json.loads(self.mtf_path().read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+
     def open_trade_path(self) -> Path:
         return self.root / f"open_trade_{self._symbol_key}.json"
 
@@ -186,7 +199,8 @@ class Memory:
             if not all(math.isfinite(v) for v in vals.values()):
                 continue
             feats = d["features"]
-            if not isinstance(feats, list) or len(feats) != FEATURE_DIM:
+            # 12 base features, or 12 + the multi-timeframe view
+            if not isinstance(feats, list) or len(feats) not in (FEATURE_DIM, FEATURE_DIM + MTF_DIM):
                 continue
             try:
                 if not all(math.isfinite(float(f)) for f in feats):
@@ -223,7 +237,8 @@ class Memory:
         shutil.copy2(p, dest)
         return dest
 
-    def load_model(self, model_type: str | None = None, hidden: tuple[int, ...] | None = None) -> OnlineModel | None:
+    def load_model(self, model_type: str | None = None, hidden: tuple[int, ...] | None = None,
+                   n_features: int | None = None) -> OnlineModel | None:
         """Load this coin's model. With model_type ("neural" or "linear") a checkpoint of the other kind is
         migrated: the original file is first copied to models/backup/, then converted. Linear -> neural keeps
         everything it learned and predicts identically at first; neural -> linear keeps its linear path.
@@ -244,6 +259,14 @@ class Memory:
             # starts from a fresh model instead of crashing forever or
             # poisoning every future prediction.
             return None
+        if n_features and model.n_features < n_features:
+            # new inputs (the multi-timeframe view): back up, then add them with zero weight -> same predictions
+            backup = self.backup_checkpoint(f"{model.n_features}-inputs-before-{n_features}")
+            old_n = model.n_features
+            model.expand_features(n_features)
+            self.save_model(model)
+            self.append_journal({"type": "model_inputs_added", "symbol": self.symbol, "from": old_n, "to": n_features,
+                                 "backup": str(backup.name) if backup else None})
         if want != have:
             backup = self.backup_checkpoint(f"{have}-before-{want}")
             self.save_model(model)  # write the migrated model straight away (the backup holds the original)

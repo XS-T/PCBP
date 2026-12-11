@@ -130,6 +130,10 @@ class BotConfig:
     fee_aware_gating: bool = True        # scale the trade threshold with costs + edge
     min_edge_margin: float = 0.0002      # require EV beyond break-even by 2 bps
     gate_warmup_outcomes: int = 50       # rolling outcomes required before gating engages
+    # --- multi-timeframe view ---
+    # Alongside its own bars, each prediction sees the market on 5m, 15m, 1h, 4h and 1d candles (pcbp/mtf.py).
+    # Existing models gain the new inputs with zero weight (backed up first), so nothing learned is lost.
+    multi_timeframe: bool = True
     # --- predictions first ---
     # No buying on a coin until its model's predictions have proven accurate: enough graded outcomes, and a
     # direction hit rate above a coin flip both recently and overall. Selling an existing position is always
@@ -191,6 +195,7 @@ class BotConfig:
             tw = 3.0
         self.trade_lesson_weight = tw if math.isfinite(tw) and 0.0 <= tw <= 10.0 else 3.0
         self.lock_trading_until_proven = bool(self.lock_trading_until_proven)
+        self.multi_timeframe = bool(self.multi_timeframe)
         self.learn_from_trades = bool(self.learn_from_trades)
         # min_equity: a nonsensical negative floor would disable the gate
         me = float(self.min_equity)
