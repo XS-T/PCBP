@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
+from . import runtime
 from . import config
 from .auth import (COOKIE, check_pw, current_user, hash_pw, make_token, rate_limited, record_fail)
 from .brokers import AlpacaBroker, alpaca_selftest, get_broker
@@ -181,6 +182,7 @@ def status(user: User = Auth):
         "spending": engine.spending(mode, st),
         "data_source": config.DATA_SOURCE,
         "server_time": now(),
+        "runtime": runtime.info(),
     }
 
 
@@ -732,6 +734,15 @@ def validate(user: User = Auth):
     def add(name, ok, detail, warn=False):
         checks.append({"name": name, "ok": bool(ok), "level": "ok" if ok else ("warn" if warn else "fail"), "detail": detail})
 
+    rt = runtime.info()
+    lim, peak = rt["mem_limit_mb"], rt["mem_peak_mb"] or rt["rss_peak_mb"]
+    if lim is not None and lim < runtime.MIN_LIMIT_MB:
+        add("Memory", False, f"container memory limit is {lim:.0f} MB; training needs about {runtime.MIN_LIMIT_MB} MB "
+            f"(raise it in the stack, e.g. 2g). Too little memory gets the container killed and restarted.")
+    else:
+        add("Memory", lim is None or peak is None or peak < 0.85 * lim,
+            (f"peak {peak:.0f} MB of {lim:.0f} MB limit" if lim and peak else f"peak {peak or 0:.0f} MB, no limit set")
+            + f" · up {rt['uptime_s'] / 3600:.1f}h", warn=True)
     es = engine.status
     tick_age = nowt - es["last_tick"] if es.get("last_tick") else None
     add("Engine running", es.get("running") and tick_age is not None and tick_age < 180,
