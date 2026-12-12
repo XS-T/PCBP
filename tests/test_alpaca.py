@@ -73,3 +73,39 @@ def test_get_bars_ignores_malformed_rows(monkeypatch):
     monkeypatch.setattr(c, "_request", lambda *a, **kw: payload)
     bars = c.get_bars("BTC/USD")
     assert len(bars) == 1
+
+
+def test_get_bars_asks_alpaca_for_the_pair_with_a_slash_and_a_recent_window(monkeypatch):
+    """Alpaca's crypto data API returns nothing for "BTCUSD", and without a start time it answers from midnight
+    UTC, so a 30-bar limit would return the same first half hour forever."""
+    import time
+    import urllib.parse
+
+    c = _make_client(monkeypatch)
+    seen = {}
+
+    def fake(method, path, base=None):
+        seen["path"], seen["base"] = path, base
+        return {"bars": {"BTC/USD": []}}
+
+    monkeypatch.setattr(c, "_request", fake)
+    c.get_bars("BTC/USD", timeframe="1Min", limit=30)
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(seen["path"]).query)
+    assert q["symbols"] == ["BTC/USD"] and "symbols=BTC%2FUSD" in seen["path"]
+    start = time.mktime(time.strptime(q["start"][0], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    assert 25 * 60 <= time.time() - start <= 30 * 60, "the newest bars fit within the limit"
+    assert seen["base"] == c.cfg.alpaca_data_url
+    c.get_bars("ETHUSD", timeframe="1Hour", limit=10)
+    assert "symbols=ETH%2FUSD" in seen["path"]
+
+
+def test_get_bars_can_report_errors_to_the_loop(monkeypatch):
+    c = _make_client(monkeypatch)
+
+    def boom(*a, **kw):
+        raise AlpacaError("HTTP 403 GET /v1beta3/crypto/us/bars: forbidden")
+
+    monkeypatch.setattr(c, "_request", boom)
+    assert c.get_bars("BTC/USD") == []
+    with pytest.raises(AlpacaError, match="403"):
+        c.get_bars("BTC/USD", raise_errors=True)
