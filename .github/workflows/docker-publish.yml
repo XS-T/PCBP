@@ -1,119 +1,62 @@
-# Builds the PCBP image and publishes it to GitHub Container Registry (ghcr.io)
-# so Portainer can pull it. Runs on pushes to main, version tags, and all PRs (PRs build but don't publish).
-# Tests must pass first.
-name: Publish Docker image
-
+# Docker image for this bot, published to GitHub Container Registry:
+#   ghcr.io/xs-t/pcbp:latest   (amd64 + arm64; GHCR names are always lowercase)
+# - every push to main: tests, then build and publish :latest and :sha-<commit>
+# - tags v*: also publish :<tag>
+# - every pull request: tests, then a test build (nothing published), so a broken Dockerfile shows up before merging
+# If the package is private, add GHCR as a registry in Portainer (Registries > Add > GitHub, token with read:packages).
+name: docker-publish
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
-
 permissions:
   contents: read
   packages: write
-
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      # Lint all three deployment variants (daemonless); catches label typos,
-      # YAML errors and broken :? guards. Same checks as
-      # scripts/validate-packaging.sh — kept in one place, reused here.
-      - name: Validate packaging (compose variants + hardening)
-        run: scripts/validate-packaging.sh
-
   tests:
-    # never publish an image whose tests fail (the full matrix + regression gate run in ci.yml)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements.txt -r requirements-dev.txt && pip install -e .
-      - run: python -m pytest -q -x
-
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest -q tests
   build:
+    needs: tests            # never publish an image whose tests fail
     runs-on: ubuntu-latest
-    needs: [validate, tests]
     steps:
       - uses: actions/checkout@v4
-
-      - uses: docker/setup-qemu-action@v3          # arm64 builds (Raspberry Pi / ARM VPS)
-      - uses: docker/setup-buildx-action@v4
-
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         if: github.event_name != 'pull_request'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/pcbp
           tags: |
-            type=raw,value=latest,enable=${{ github.ref_name == github.event.repository.default_branch }}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,format=short
-
-      # Full multi-arch on real pushes; single-arch (loadable) on PRs and
-      # manual runs, because a docker-exported image can only hold one platform.
-      - name: Pick platforms
-        run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            echo "PLATFORMS=linux/amd64,linux/arm64" >> "$GITHUB_ENV"
-          else
-            echo "PLATFORMS=linux/amd64" >> "$GITHUB_ENV"
-          fi
-
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=tag
+            type=sha,prefix=sha-
       - uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: ${{ env.PLATFORMS }}
-          load: ${{ github.event_name != 'push' }}
-          push: ${{ github.event_name == 'push' }}
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: APP_VERSION=${{ github.ref_name }}-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-      # On PRs and manual runs (no push): boot the image once under the same
-      # hardening the stacks apply and prove the container goes healthy —
-      # /healthz 200 from the dashboard + clean SIGTERM exit (docker stop sends
-      # SIGTERM; a hung container gets SIGKILLed after -t and shows 137).
-      - name: Smoke test the image (PR / manual run)
-        if: github.event_name != 'push'
-        run: |
-          set -eu
-          IMG=$(echo "${{ steps.meta.outputs.tags }}" | head -1 | cut -d, -f1)
-          docker run -d --name smoke \
-            -e PCBP_ROLE=dashboard \
-            --read-only --tmpfs /tmp --cap-drop ALL \
-            --security-opt no-new-privileges \
-            -p 127.0.0.1:8501:8501 "$IMG"
-          healthy=0
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8501/healthz | grep -q '"ok": *true'; then
-              healthy=1; echo "healthz OK"; break
-            fi
-            sleep 2
-          done
-          if [ "$healthy" != "1" ]; then
-            echo "healthz never went healthy"; docker logs smoke; docker rm -f smoke; exit 1
-          fi
-          docker stop -t 30 smoke
-          code=$(docker inspect -f '{{.State.ExitCode}}' smoke)
-          docker rm -f smoke
-          if [ "$code" = "0" ]; then
-            echo "SIGTERM drain OK (exit 0)"
-          else
-            echo "container did not exit cleanly on SIGTERM (exit $code)"; exit 1
-          fi

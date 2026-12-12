@@ -1,5 +1,10 @@
-# PCBP runtime dependencies (kept deliberately tiny)
-numpy>=2.0
-PyYAML>=6.0
-python-dotenv>=1.0
-# dev/test extra (installed via requirements-dev.txt in CI)
+fastapi>=0.110
+uvicorn[standard]>=0.29
+sqlalchemy>=2.0
+pandas>=2.2
+numpy>=1.26
+scikit-learn>=1.7  # MLP neural network with sample weights
+joblib>=1.3
+httpx>=0.27
+bcrypt>=4.1
+PyJWT>=2.8

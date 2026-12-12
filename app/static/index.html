@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PCBP</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/chart.umd.min.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot" id="engDot"></span>PCBP</div>
+  <span class="badge paper" id="modeBadge">PAPER</span>
+  <span class="badge kill" id="killBadge" hidden>KILL SWITCH ON</span>
+  <nav id="nav">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="trades">Trades</button>
+    <button data-tab="predictions">Predictions</button>
+    <button data-tab="learning">Learning</button>
+    <button data-tab="settings">Settings</button>
+    <button data-tab="checks">Checks</button>
+    <button data-tab="logs">Logs</button>
+  </nav>
+  <div class="spacer"></div>
+  <button class="btn" id="tradeBtn">Start trading</button>
+  <button class="btn danger" id="killBtn">Kill switch</button>
+  <button class="btn" id="logoutBtn" title="Log out">⎋</button>
+</header>
+
+<main>
+  <div id="botStatus" class="status-strip"><span class="spin" id="bsSpin"></span><span id="bsText">Connecting…</span>
+    <button class="btn" id="notifyBtn" style="margin-left:auto;padding:4px 10px;font-size:12px">Enable desktop alerts</button></div>
+  <div id="pwNote" class="note" style="margin-bottom:14px" hidden></div>
+
+  <!-- OVERVIEW -->
+  <section class="tab active" id="tab-overview">
+    <p class="muted" id="acctLine" style="margin:0 0 12px;font-size:12px"></p>
+    <div class="grid kpis">
+      <div class="card kpi"><h3>Equity (Alpaca)</h3><div class="v" id="kEquity">—</div><div class="s" id="kEquityS"></div></div>
+      <div class="card kpi"><h3>Buying power</h3><div class="v" id="kCash">—</div><div class="s" id="kCashS"></div></div>
+      <div class="card kpi"><h3>Open P&amp;L</h3><div class="v" id="kOpen">—</div><div class="s" id="kOpenS"></div></div>
+      <div class="card kpi"><h3>Realized P&amp;L</h3><div class="v" id="kReal">—</div><div class="s" id="kRealS"></div></div>
+      <div class="card kpi"><h3>Trade win rate</h3><div class="v" id="kWin">—</div><div class="s" id="kWinS"></div></div>
+      <div class="card kpi"><h3>Spending</h3><div class="v" id="kSpend">—</div><div class="s" id="kSpendS"></div></div>
+      <div class="card kpi"><h3>Signal hit rate</h3><div class="v" id="kHit">—</div><div class="s" id="kHitS"></div></div>
+    </div>
+    <div class="grid two" style="margin-top:14px">
+      <div class="card"><h3>Equity — Alpaca portfolio history (30d)</h3><div class="chart-box"><canvas id="eqChart"></canvas></div></div>
+      <div class="card"><h3>Latest signals</h3><div class="tbl"><table id="sigTbl"></table></div>
+        <p class="muted" style="font-size:12px;margin:10px 0 0" id="engInfo"></p></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>Positions on Alpaca</h3>
+      <div class="tbl"><table id="posTbl"></table></div>
+      <div class="row" style="margin-top:10px"><button class="btn danger" id="closeAllBtn">Close all bot positions</button>
+        <span class="muted" style="font-size:12px">Positions marked "you" are yours — the bot never sells them.</span></div>
+    </div>
+  </section>
+
+  <!-- TRADES -->
+  <section class="tab" id="tab-trades">
+    <div class="grid kpis" id="tradeKpis"></div>
+    <div class="grid two" style="margin-top:14px">
+      <div class="card"><h3>Bot round trips (Alpaca fill prices &amp; fees)</h3><div class="tbl"><table id="tradeTbl"></table></div></div>
+      <div class="card"><h3>By coin</h3><div class="tbl"><table id="symTbl"></table></div>
+        <h3 style="margin-top:16px">By exit reason</h3><div class="tbl"><table id="reasonTbl"></table></div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>Alpaca order history</h3><div class="tbl"><table id="ordTbl"></table></div></div>
+  </section>
+
+  <!-- (orders card is inside trades tab) -->
+  <!-- PREDICTIONS -->
+  <section class="tab" id="tab-predictions">
+    <div class="grid kpis" id="predKpis"></div>
+    <div class="card" style="margin-top:14px"><h3>Prediction log (graded once the horizon passes)</h3>
+      <div class="tbl"><table id="predTbl"></table></div></div>
+  </section>
+
+  <!-- LEARNING -->
+  <section class="tab" id="tab-learning">
+    <div class="card" style="margin-bottom:14px">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">Neural network — learning curve</h3>
+        <span class="muted" id="nnCaption" style="font-size:12px"></span></div>
+      <div class="grid halves" style="margin-top:10px">
+        <div><div class="muted" style="font-size:12px;margin-bottom:4px">Loss per epoch (lower is better)</div>
+          <div class="chart-box"><canvas id="nnLossChart"></canvas></div></div>
+        <div><div class="muted" style="font-size:12px;margin-bottom:4px">Validation AUC per epoch (higher is better · 0.5 = coin flip)</div>
+          <div class="chart-box"><canvas id="nnAucChart"></canvas></div></div>
+      </div>
+      <p class="muted" id="nnSummary" style="font-size:12px;margin:10px 0 0"></p>
+    </div>
+    <div class="grid two">
+      <div class="card"><h3>Calibration — predicted vs. what actually happened</h3>
+        <div class="chart-box"><canvas id="calChart"></canvas></div>
+        <p class="muted" style="font-size:12px">Points on the diagonal = the bot's confidence is honest. The calibrator bends raw model output toward this line using the live track record.</p></div>
+      <div class="card"><h3>Learning loops</h3><div id="loops"></div>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="retrainBtn">Retrain now</button></div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>Model history — AUC on unseen recent data, by version</h3>
+      <div class="chart-box" style="height:220px"><canvas id="histChart"></canvas></div>
+      <div class="row" style="margin-top:14px;justify-content:space-between">
+        <span class="muted" id="modelDisk" style="font-size:12px"></span>
+        <span class="row"><label class="muted" style="font-size:12px" for="pruneKeep">Keep newest</label>
+          <input id="pruneKeep" type="number" min="0" value="3" style="width:64px;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px">
+          <button class="btn danger" id="pruneBtn">Delete retired models</button></span>
+      </div>
+      <div class="tbl" style="margin-top:12px"><table id="modelTbl"></table></div></div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="tab" id="tab-settings">
+    <div class="card"><h3>Trading mode</h3>
+      <div class="row">
+        <span>Current: <b id="modeNow">paper</b></span>
+        <button class="btn" id="toPaperBtn">Switch to paper</button>
+        <button class="btn danger" id="toLiveBtn">Switch to LIVE…</button>
+        <button class="btn" id="testPaperBtn">Test paper account</button>
+        <button class="btn" id="testLiveBtn">Test live account</button>
+        <button class="btn go" id="selfTestBtn" title="Buys ~$15 of BTC on your PAPER account and sells it straight back">Run paper trade test</button>
+      </div>
+      <p class="muted" style="font-size:12px;margin:10px 0 0" id="liveInfo"></p>
+      <div class="log" id="liveResult" style="margin-top:8px;max-height:200px"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">Coin picker — best coins by the data</h3>
+        <span class="row"><button class="btn" id="coinScan">Scan all Alpaca coins</button>
+          <label class="muted" style="font-size:12px" for="pickN">Use top</label>
+          <input id="pickN" type="number" min="2" max="30" value="6" style="width:56px;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px">
+          <button class="btn primary" id="coinUseTop">Use these</button></span></div>
+      <p class="muted" id="coinNote" style="font-size:12px;margin:8px 0 10px">Scores every coin Alpaca lists as tradable on about a year of its data: history, live spread, daily activity, how much of a typical move costs eat, and — most important — whether the current model's own picks on that coin made money after realistic costs, on data it never trained on.</p>
+      <div class="tbl"><table id="coinTbl"></table></div>
+      <p class="muted" style="font-size:12px;margin:10px 0 0">Settings → Auto-pick coins weekly re-runs this and switches to the top coins automatically (off by default). Changing coins retrains the model.</p>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>Spending limits</h3>
+      <p class="muted" style="font-size:12px;margin:0 0 10px">The most the bot may spend, on top of Alpaca's own buying power. 0 = no limit. Limits count money at cost (what was paid), apply in paper and live, and a buy that would go over is trimmed to fit or skipped.</p>
+      <div class="form">
+        <div class="field"><label>Total invested at once ($)</label><input id="lim_total" type="number" min="0" step="any"><small>All bot positions together</small></div>
+        <div class="field"><label>Per coin, default ($)</label><input id="lim_coin" type="number" min="0" step="any"><small>Override any coin below</small></div>
+        <div class="field"><label>Per trade ($)</label><input id="lim_trade" type="number" min="0" step="any"><small>Any single buy</small></div>
+        <div class="field"><label>Per day ($)</label><input id="lim_daily" type="number" min="0" step="any"><small>Total bought in any 24 hours</small></div>
+      </div>
+      <div class="tbl" style="margin-top:12px"><table id="coinLimTbl"></table></div>
+      <div class="row" style="margin-top:12px"><button class="btn primary" id="limSave">Save limits</button><span class="muted" id="limNow" style="font-size:12px"></span></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>Strategy &amp; risk</h3>
+      <p class="muted" id="costInfo" style="font-size:12px;margin:0 0 12px"></p>
+      <form class="form" id="setForm"></form>
+      <p class="muted" id="tradableHint" style="font-size:12px;margin:12px 0 0"></p>
+      <div class="row" style="margin-top:14px"><button class="btn primary" id="saveBtn">Save settings</button>
+        <span class="muted" style="font-size:12px">Changing coins, timeframe, horizon, stops or model triggers a retrain.</span></div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">Horizon check — how far out makes sense</h3>
+        <button class="btn" id="horizonRefresh">Recalculate</button></div>
+      <p class="muted" id="horizonNote" style="font-size:12px;margin:8px 0 10px"></p>
+      <div class="tbl"><table id="horizonTbl"></table></div>
+      <p class="muted" style="font-size:12px;margin:10px 0 0">Short horizons: fees and spread eat most of the move, so it's nearly impossible to profit. Long horizons: fewer
+        graded predictions, slower feedback, and more overnight risk per trade. "Random entry" shows how hard it is: what buying at a random time under the same rules would have returned.</p>
+    </div>
+    <div class="grid two" style="margin-top:14px">
+      <div class="card"><h3>Change password</h3>
+        <div class="field"><label>Current</label><input id="pwCur" type="password" autocomplete="current-password"></div>
+        <div class="field" style="margin-top:8px"><label>New (10+ chars)</label><input id="pwNew" type="password" autocomplete="new-password"></div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="pwBtn">Update password</button></div></div>
+    </div>
+  </section>
+
+  <!-- CHECKS (hallucination control) -->
+  <section class="tab" id="tab-checks">
+    <div id="guardBanner" class="note" style="margin-bottom:14px" hidden></div>
+    <div class="grid kpis" id="checkKpis"></div>
+    <div class="card" style="margin-top:14px"><h3>Data and model checks, per coin</h3>
+      <p class="muted" style="font-size:12px;margin:0 0 10px">Before every prediction: is the Alpaca data fresh, complete and sane, does it agree with the live quote, is the market inside what the model has seen, and do the neural network and trees agree? Any failure = the bot abstains (records it, grades it later, never trades on it).</p>
+      <div class="tbl"><table id="coinChecks"></table></div></div>
+    <div class="grid two" style="margin-top:14px">
+      <div class="card"><h3>Mark bad data</h3>
+        <p class="muted" style="font-size:12px;margin:0 0 10px">Candles you know are wrong (an exchange glitch, a flash spike). They're excluded from training and grading, predictions that relied on them are excluded from learning, and the range is downloaded again from Alpaca.</p>
+        <div class="form">
+          <div class="field"><label>Coin</label><select id="brSym"></select></div>
+          <div class="field"><label>From (your local time)</label><input id="brStart" type="datetime-local"></div>
+          <div class="field"><label>To</label><input id="brEnd" type="datetime-local"></div>
+          <div class="field"><label>Note</label><input id="brNote" placeholder="e.g. flash crash wick on one venue"></div>
+        </div>
+        <div class="row" style="margin-top:10px"><label class="muted" style="font-size:12px"><input type="checkbox" id="brRefetch" checked> Re-download this range from Alpaca</label>
+          <button class="btn primary" id="brAdd">Mark as bad data</button></div>
+        <div class="tbl" style="margin-top:12px"><table id="brTbl"></table></div></div>
+      <div class="card"><h3>Your corrections</h3>
+        <p class="muted" style="font-size:12px;margin:0 0 10px">Flag a prediction (Predictions tab) or a trade (Trades tab) to stop the bot learning from it, for example a trade you closed for reasons unrelated to the market. Pause a coin in the table above. Then retrain to apply everything to the model.</p>
+        <div id="corrSummary"></div>
+        <div class="row" style="margin-top:12px"><button class="btn primary" id="corrRetrain">Retrain with corrections</button></div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>Check log</h3><div class="tbl"><table id="checkLog"></table></div></div>
+  </section>
+
+  <!-- LOGS -->
+  <section class="tab" id="tab-logs">
+    <div class="card"><div class="row" style="margin-bottom:10px">
+      <select id="logLevel" class="btn"><option value="">All</option><option value="trade">Trades</option><option value="warn">Warnings</option><option value="error">Errors</option></select>
+      <button class="btn" id="logRefresh">Refresh</button></div>
+      <div class="log" id="log"></div></div>
+  </section>
+</main>
+
+<!-- Go-live modal -->
+<div class="modal" id="liveModal"><div class="card">
+  <h3>Switch to live trading</h3>
+  <p>The bot will place <b>real orders</b> on your Alpaca live account, capped at the live capital limit in Settings. It starts <b>paused</b> — you turn trading on yourself afterwards.</p>
+  <div class="field"><label>Your dashboard password</label><input id="livePw" type="password"></div>
+  <div class="field" style="margin-top:8px"><label>Type <b>GO LIVE</b> to confirm</label><input id="liveConfirm"></div>
+  <div class="row" style="margin-top:14px"><button class="btn danger" id="liveGo">Switch to live</button><button class="btn" id="liveCancel">Cancel</button></div>
+  <p class="neg" id="liveErr"></p>
+</div></div>
+
+<!-- Kill modal -->
+<div class="modal" id="killModal"><div class="card">
+  <h3>Kill switch</h3>
+  <p>Stops all new trades immediately.</p>
+  <div class="row"><button class="btn danger" id="killOnly">Stop new trades</button>
+    <button class="btn danger" id="killClose">Stop + sell everything</button>
+    <button class="btn" id="killCancel">Cancel</button></div>
+</div></div>
+
+<div id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
