@@ -15,6 +15,7 @@ import time
 import zlib
 from datetime import datetime
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -102,10 +103,23 @@ def load(sym: str, since: int | None = None, until: int | None = None) -> pd.Dat
         args.append(int(until))
     from .db import engine as db_engine
     con = sqlite3.connect(db_engine.url.database, timeout=30)
+    chunks = []
     try:
-        df = pd.read_sql_query(q + " order by ts", con, params=args)
+        # chunked into numpy: a coin's full history is millions of rows, and building them as Python objects
+        # first (pandas.read_sql) needs ~1.2 GB per coin, enough to get the container killed for memory
+        cur = con.execute(q + " order by ts", args)
+        while True:
+            rows = cur.fetchmany(200_000)
+            if not rows:
+                break
+            chunks.append(np.array(rows, dtype=float))
     finally:
         con.close()
+    cols = ["ts", "open", "high", "low", "close", "volume"]
+    arr = np.concatenate(chunks) if chunks else np.empty((0, len(cols)))
+    del chunks
+    df = pd.DataFrame(arr, columns=cols)
+    df["ts"] = df["ts"].astype(np.int64)
     return df.drop_duplicates("ts").reset_index(drop=True)
 
 

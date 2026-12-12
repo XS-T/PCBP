@@ -26,3 +26,27 @@ def test_without_a_record_the_fallback_is_used():
         pass
     now = pd.DataFrame(np.zeros((2, len(FEATURES) + 1)), columns=[*FEATURES, "y"])
     assert list(model_X(Bare(), now, FEATURES).columns) == list(FEATURES)
+
+
+def test_one_minute_history_loads_in_chunks_with_gaps_and_nulls(tmp_path, monkeypatch):
+    import sqlite3
+    import numpy as np
+    from app import minutes
+    from app.db import engine as db_engine
+    db = db_engine.url.database
+    con = sqlite3.connect(db)
+    con.execute("delete from minute_candles where symbol = 'ZZZ/USD'")
+    rows = [("ZZZ/USD", 1_700_000_000 + i * 60, 1.0 + i, 2.0, 0.5, 1.5 + i, None if i % 7 == 0 else 3.0) for i in range(450_123)]
+    con.executemany("insert into minute_candles (symbol, ts, open, high, low, close, volume) values (?,?,?,?,?,?,?)", rows)
+    con.commit()
+    con.close()
+    df = minutes.load("ZZZ/USD", since=1_700_000_000 + 100 * 60)
+    assert len(df) == 450_023 and df["ts"].dtype == np.int64 and int(df["ts"].iloc[0]) == 1_700_000_000 + 6000
+    assert np.isnan(df["volume"].iloc[5]) and df["close"].iloc[0] == 101.5, "values and missing volume come through"
+    assert minutes.load("NONE/USD").empty and list(minutes.load("NONE/USD").columns) == ["ts", "open", "high", "low", "close", "volume"]
+
+
+def test_status_and_validate_report_memory():
+    from app import runtime
+    rt = runtime.info()
+    assert rt["started_at"] > 0 and rt["uptime_s"] >= 0 and rt["rss_peak_mb"] > 0
