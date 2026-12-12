@@ -453,6 +453,26 @@ class Controller:
         return {"ok": all(c["level"] != "fail" for c in checks), "checks": checks, "at": now}
 
 
+def json_safe(obj: Any) -> Any:
+    """Strict JSON: NaN and infinity become null (a fresh or oddly migrated model can produce them, and the hub,
+    like any strict JSON reader, rejects them); numpy numbers become plain ones."""
+    if isinstance(obj, dict):
+        return {str(k): json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, deque, set)):
+        return [json_safe(v) for v in obj]
+    if isinstance(obj, bool) or obj is None or isinstance(obj, str):
+        return obj
+    if isinstance(obj, (int, float)) or hasattr(obj, "item"):
+        try:
+            v = obj.item() if hasattr(obj, "item") else obj
+        except (TypeError, ValueError):
+            return str(obj)
+        if isinstance(v, float) and not math.isfinite(v):
+            return None
+        return v
+    return str(obj)
+
+
 def make_handler(ctl: Controller, token: str):
     class Handler(BaseHTTPRequestHandler):
         server_version = "pcbp-control"
@@ -462,7 +482,7 @@ def make_handler(ctl: Controller, token: str):
             pass
 
         def _send(self, code: int, payload: Any) -> None:
-            body = json.dumps(payload, default=str).encode()
+            body = json.dumps(json_safe(payload), allow_nan=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))

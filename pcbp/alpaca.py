@@ -152,31 +152,48 @@ class AlpacaClient:
 
     # ------------------------------------------------------------------
     def get_bars(
-        self, symbol: str, timeframe: str = "1Min", limit: int = 200, start: float | None = None
+        self, symbol: str, timeframe: str = "1Min", limit: int = 200, start: float | None = None,
+        raise_errors: bool = False,
     ) -> list[dict]:
-        """Fetch recent bars from the Alpaca crypto market-data API (v1beta3).
+        """Fetch the most recent bars from the Alpaca crypto market-data API (v1beta3).
+
+        Alpaca names crypto pairs with a slash ("BTC/USD"); "BTCUSD" returns no bars. Without a start time Alpaca
+        answers from the beginning of today (UTC), so `limit` bars would be the first minutes after midnight on
+        every call: the start defaults to just far enough back that the newest bars fit within `limit`.
 
         Returns bar dicts with numeric epoch-seconds timestamps:
         [{"t": epoch, "o": float, "h": float, "l": float, "c": float, "v": float}]
+        With raise_errors=True an Alpaca error is raised (the live loop reports it) instead of returning [].
         """
-        sym = urllib.parse.quote(str(symbol).replace("/", ""), safe="")
+        import datetime as _dt
+        import time as _time
+
+        from .config import BAR_INTERVALS
+
+        pair = str(symbol)
+        if "/" not in pair and pair.isalnum() and pair.upper().endswith("USD") and len(pair) > 3:
+            pair = pair[:-3] + "/" + pair[-3:]  # a legacy "BTCUSD" name -> Alpaca's "BTC/USD"
+        sym = urllib.parse.quote(pair, safe="")
+        if start is None:
+            step = BAR_INTERVALS.get(str(timeframe), 60.0)
+            start = _time.time() - max(1, int(limit) - 2) * step
         path = (
             f"/v1beta3/crypto/us/bars?symbols={sym}"
             f"&timeframe={urllib.parse.quote(str(timeframe), safe='')}"
             f"&limit={int(limit)}"
-        )
-        if start is not None:  # without it Alpaca returns today's bars only
-            import datetime as _dt
-            path += "&start=" + urllib.parse.quote(
+            "&start=" + urllib.parse.quote(
                 _dt.datetime.fromtimestamp(float(start), tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), safe="")
+        )
         try:
             resp = self._request("GET", path, base=self.cfg.alpaca_data_url)
         except AlpacaError:
+            if raise_errors:
+                raise
             return []
         bars: list[dict] = []
         if isinstance(resp, dict):
             raw = resp.get("bars", {})
-            items = raw.get(symbol, raw.get(sym, [])) if isinstance(raw, dict) else []
+            items = (raw.get(pair) or raw.get(symbol) or raw.get(pair.replace("/", "")) or []) if isinstance(raw, dict) else []
             if isinstance(items, list):
                 for it in items:
                     if not isinstance(it, dict):

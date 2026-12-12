@@ -161,7 +161,9 @@ def _run_loop(cfg, engine, broker, glm, args, offline: bool = False) -> int:
             for sym in cfg.symbols:
                 try:
                     if isinstance(broker, AlpacaClient):
-                        raw = broker.get_bars(sym, timeframe=cfg.bar_interval, limit=30)
+                        # a short window (fresh start, or back after a gap) catches up in one call; then the newest 30
+                        limit = 30 if len(engine.windows.get(sym, [])) >= 60 else 200
+                        raw = broker.get_bars(sym, timeframe=cfg.bar_interval, limit=limit, raise_errors=True)
                         bars = sorted((Bar.from_dict(d) for d in raw), key=lambda b: b.ts)
                         new = [b for b in bars if b.ts > last_ts[sym]]
                     else:
