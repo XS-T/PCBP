@@ -93,3 +93,11 @@ def test_every_setting_is_a_real_config_field(tmp_path):
     for k in SETTINGS:
         assert hasattr(cfg, k), k
     Controller(cfg, engine, broker, offline=True)  # loads with defaults
+
+
+def test_api_answers_strict_json_even_with_nan(api):  # noqa: F811
+    ctl, engine, broker, call = api
+    orig = ctl.status
+    ctl.status = lambda: {**orig(), "x": float("nan"), "y": [float("inf")]}
+    code, body = call("GET", "/api/status")
+    assert code == 200 and body["x"] is None and body["y"] == [None]

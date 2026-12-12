@@ -170,7 +170,9 @@ class AlpacaClient:
 
         from .config import BAR_INTERVALS
 
-        pair = str(symbol) if "/" in str(symbol) else (str(symbol)[:-3] + "/" + str(symbol)[-3:])
+        pair = str(symbol)
+        if "/" not in pair and pair.isalnum() and pair.upper().endswith("USD") and len(pair) > 3:
+            pair = pair[:-3] + "/" + pair[-3:]  # a legacy "BTCUSD" name -> Alpaca's "BTC/USD"
         sym = urllib.parse.quote(pair, safe="")
         if start is None:
             step = BAR_INTERVALS.get(str(timeframe), 60.0)
