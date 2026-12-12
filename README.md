@@ -164,8 +164,8 @@ In the combined stack this dashboard isn't run; the hub's PCBP page shows the sa
 ## Control API (used by the Predictions Bot hub)
 
 Off unless both `PCBP_API_PORT` and `PCBP_API_TOKEN` are set. It runs inside the bot loop, and every request except `GET /healthz` needs `X-Internal-Token: <token>`:
-- **Reads** live engine state: `/api/status`, `/api/journal`, `/api/validate` (is trading and learning actually working: fresh bars, models learning, accuracy above a coin flip, the per-coin trade gate, broker, kill switch).
-- **Changes only bounded things:** `/api/control/pause` (keeps predicting and learning, places no orders), `/kill` (the same persisted latch the drawdown guard uses), `/close`, `/overrides`.
+- **Reads** live engine state: `/api/status`, `/api/validate` (is trading and learning actually working: fresh bars, models learning, accuracy above a coin flip, the per-coin trade gate, broker, kill switch), and the views behind the hub's PCBP tabs: `/api/trades` (round trips rebuilt from the whole journal, older history included), `/api/predictions` (graded predictions and hit rates), `/api/learning` (each model's architecture, migration, unlock progress, backups), `/api/checks` (vetoes, locks, hub changes, errors), `/api/equity`, and `/api/journal` (filter with `type=` and `q=`).
+- **Changes only bounded things:** `/api/control/pause` (keeps predicting and learning, places no orders), `/kill` (the same persisted latch the drawdown guard uses), `/close`, `/overrides`, and `/api/settings`: 15 trading, trade-gate, predictions-first and learning settings, each within a safe range, applied on the next bar and kept across restarts (null = back to config.yaml). Settings that reshape the models or the feed (coins, candle size, horizon, model type, network layers, multi-timeframe) stay in config.yaml.
 
 Every change is journaled with the hub user who made it. State lives in `<data_dir>/control.json`. Never publish this port. Details: [docs/deploy-docker.md](docs/deploy-docker.md#control-api-used-by-the-predictions-bot-hub).
 
@@ -193,6 +193,7 @@ pcbp/
   engine.py     decision loop: predict → trade gate → risk gate → execute → learn
   risk.py       position caps, drawdown kill switch
   control.py    token-protected control API for the Predictions Bot hub
+  views.py      read-only views for the hub's dashboard (round trips, prediction stats, model detail, checks)
   paper.py      offline paper broker simulator
   alpaca.py     Alpaca REST client (paper default): orders, positions, bars
   glm.py        optional GLM-5.3 assist client with clamped advice
@@ -230,7 +231,9 @@ CI (`.github/workflows/ci.yml`) runs the full test matrix plus the regression ga
 | `open_trade_<COIN>.json` | An open position's entry, so it can teach after a restart |
 | `models/model_<COIN>.json` | Model checkpoints; `models/backup/` keeps every pre-migration copy |
 | `risk_state.json` | Kill-switch latch |
-| `control.json` | Pause state and overrides from the hub |
+| `control.json` | Pause state and settings changed from the hub |
+| `predictions_<COIN>.jsonl` | Every graded prediction (predicted, actual, right or wrong, what the bot did), for the dashboard; keeps the newest half once past 8 MB |
+| `equity.jsonl` | Account equity every 5 minutes, for the dashboard |
 
 Nothing else writes to disk. `data/` is git-ignored, so back it up if you care about learned state. Deleting `data/` means a cold restart: the bot re-learns from scratch and has to prove its predictions again before trading.
 

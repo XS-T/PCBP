@@ -40,12 +40,71 @@ BOUNDS = {
 }
 MAX_BODY = 16_384
 
+# Settings the hub can change while PCBP runs: (group, label, type, min, max, help). Applied on the next bar,
+# kept in control.json across restarts, layered over config.yaml (null = back to config.yaml).
+SETTINGS = {
+    "confidence_threshold": ("Trading", "Minimum predicted return to trade", float, 5e-4, 1e-2,
+                             "A floor: the fee-aware gate may ask for more"),
+    "max_position_fraction": ("Trading", "Max position size (fraction of equity)", float, 0.01, 0.25, "Per coin"),
+    "max_open_positions": ("Trading", "Max open positions", int, 1, 20, ""),
+    "min_equity": ("Trading", "Stop buying below this equity ($)", float, 0.0, 1e9, ""),
+    "max_drawdown_fraction": ("Trading", "Drawdown kill switch (fraction from peak)", float, 0.02, 0.5,
+                              "Latches until reset"),
+    "fee_aware_gating": ("Trade gate", "Fee-aware trade gate", bool, None, None,
+                         "Raise the bar to trade when recent accuracy is weak, so trades must beat fees"),
+    "fee_bps": ("Trade gate", "Fee per side (basis points)", float, 0.0, 100.0, "Used for the gate and trade P&L"),
+    "min_edge_margin": ("Trade gate", "Extra expected edge beyond break-even", float, 0.0, 0.01, "0.0002 = 2 bps"),
+    "gate_warmup_outcomes": ("Trade gate", "Outcomes before the gate adapts", int, 0, 10_000, ""),
+    "lock_trading_until_proven": ("Predictions first", "No buying until predictions prove accurate", bool, None, None,
+                                  "Selling is never locked"),
+    "unlock_min_outcomes": ("Predictions first", "Graded predictions needed", int, 0, 100_000, "Per coin"),
+    "unlock_min_accuracy": ("Predictions first", "Recent direction accuracy needed", float, 0.5, 0.9, ""),
+    "learn_from_trades": ("Learning", "Learn from closed trades", bool, None, None, ""),
+    "trade_lesson_weight": ("Learning", "Weight of a trade lesson (× a prediction)", float, 0.0, 10.0, ""),
+    "accuracy_target": ("Learning", "Accuracy target (gauge only)", float, 0.5, 0.99, "Reported, not enforced"),
+}
+# shown, but changed only in config.yaml (they reshape the models or the feed) and a restart
+FIXED = {
+    "trading_mode": "Mode", "symbols": "Coins", "bar_interval": "Candle size", "horizon_bars": "Predicts this many bars ahead",
+    "poll_seconds": "Poll every (seconds)", "model_type": "Model type", "nn_hidden": "Network layers",
+    "multi_timeframe": "Multi-timeframe view", "learning_rate": "Starting learning rate",
+    "learning_rate_decay": "Learning-rate decay", "l2_reg": "Starting L2 regularisation",
+}
+
+
+def parse_setting(key: str, value: Any):
+    """Validate one setting value; ValueError with a plain message if it isn't allowed."""
+    if key not in SETTINGS:
+        raise ValueError(f"'{key}' can't be changed from the hub" + (" (change it in config.yaml and restart)"
+                                                                       if key in FIXED else ""))
+    _g, label, typ, lo, hi, _h = SETTINGS[key]
+    if typ is bool:
+        if isinstance(value, bool):
+            return value
+        if str(value).lower() in ("true", "1", "yes", "on"):
+            return True
+        if str(value).lower() in ("false", "0", "no", "off"):
+            return False
+        raise ValueError(f"{label}: must be on or off")
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label}: must be a number") from None
+    if not math.isfinite(v) or v < lo or v > hi:
+        raise ValueError(f"{label}: must be between {lo:g} and {hi:g}")
+    if typ is int:
+        if v != int(v):
+            raise ValueError(f"{label}: must be a whole number")
+        return int(v)
+    return v
+
 
 @dataclass
 class ControlState:
     paused: bool = False
     confidence_threshold: float | None = None
     max_position_fraction: float | None = None
+    settings: dict = field(default_factory=dict)   # other hub-changed settings (see SETTINGS)
     updated_by: str = ""
     updated_at: float = 0.0
 
@@ -61,6 +120,12 @@ class ControlState:
         for k in BOUNDS:
             v = d.get(k)
             st.__dict__[k] = clamp(k, v) if v is not None else None
+        for k, v in (d.get("settings") or {}).items() if isinstance(d.get("settings"), dict) else []:
+            if k in SETTINGS and k not in BOUNDS:
+                try:
+                    st.settings[k] = parse_setting(k, v)
+                except ValueError:
+                    pass  # a value that's no longer allowed falls back to config.yaml
         st.updated_by = str(d.get("updated_by", ""))[:80]
         st.updated_at = float(d.get("updated_at", 0.0) or 0.0)
         return st
@@ -101,7 +166,7 @@ class Controller:
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.health = LoopHealth()
-        self.base = {k: getattr(cfg, k) for k in BOUNDS}  # config values the overrides replace
+        self.base = {k: getattr(cfg, k) for k in SETTINGS}  # config.yaml values the hub's settings replace
         self.state = ControlState.load(cfg.data_dir)
         self.apply()
 
@@ -109,8 +174,8 @@ class Controller:
     def apply(self) -> None:
         """Push the control state into the live engine/config."""
         self.engine.trading_paused = self.state.paused
-        for k in BOUNDS:
-            v = getattr(self.state, k)
+        for k in SETTINGS:
+            v = getattr(self.state, k) if k in BOUNDS else self.state.settings.get(k)
             setattr(self.cfg, k, v if v is not None else self.base[k])
 
     def _journal(self, action: str, by: str, **extra) -> None:
@@ -140,6 +205,107 @@ class Controller:
             self._changed(by)
             self._journal("overrides", by, **{k: getattr(self.state, k) for k in BOUNDS})
         return self.control_view()
+
+    def set_settings(self, values: dict, by: str) -> dict:
+        """Change settings (null = back to config.yaml). All-or-nothing: one bad value changes nothing."""
+        parsed = {k: (None if v is None else parse_setting(k, v)) for k, v in values.items()}
+        with self.lock:
+            before = {k: getattr(self.cfg, k) for k in parsed}
+            for k, v in parsed.items():
+                if k in BOUNDS:
+                    setattr(self.state, k, v)
+                elif v is None:
+                    self.state.settings.pop(k, None)
+                else:
+                    self.state.settings[k] = v
+            self._changed(by)
+            after = {k: getattr(self.cfg, k) for k in parsed}
+            sym = self.cfg.symbols[0] if self.cfg.symbols else "PCBP"
+            mem = self.engine.memories.get(sym)
+            if mem is not None:
+                mem.append_journal({"type": "settings", "by": by,
+                                    "changes": {k: [before[k], after[k]] for k in parsed if before[k] != after[k]}})
+        return self.settings_view()
+
+    def settings_view(self) -> dict:
+        rows = []
+        for k, (group, label, typ, lo, hi, hlp) in SETTINGS.items():
+            ov = getattr(self.state, k) if k in BOUNDS else self.state.settings.get(k)
+            rows.append({"key": k, "group": group, "label": label, "type": typ.__name__, "min": lo, "max": hi,
+                         "help": hlp, "value": getattr(self.cfg, k), "config": self.base[k], "override": ov})
+        fixed = [{"key": k, "label": lbl, "value": getattr(self.cfg, k, None)} for k, lbl in FIXED.items()]
+        return {"settings": rows, "fixed": fixed, "updated_by": self.state.updated_by,
+                "updated_at": self.state.updated_at}
+
+    # ---------------------------------------------------------------- dashboard views
+    def _mem(self):
+        sym = self.cfg.symbols[0] if self.cfg.symbols else "PCBP"
+        return self.engine.memories[sym]
+
+    def _index(self):
+        from .views import JournalIndex
+        if getattr(self, "_jidx", None) is None:
+            self._jidx = JournalIndex(self._mem().journal_path)
+        return self._jidx.refresh()
+
+    def trades(self) -> dict:
+        from .views import round_trips
+        idx = self._index()
+        out = round_trips(idx.trades, float(self.cfg.fee_bps))
+        out["trips"] = out["trips"][::-1][:1000]
+        out["journal_since"] = idx.first_ts
+        return out
+
+    def predictions(self, symbol: str | None, limit: int) -> dict:
+        from .memory import Memory
+        from .views import prediction_summary
+        syms = [symbol] if symbol in self.cfg.symbols else list(self.cfg.symbols)
+        rows, per = [], {}
+        with self.lock:
+            self.engine.flush_logs()
+            pending = [{"symbol": p.symbol, "ts": p.ts, "pred": p.predicted_return, "matures_at": p.matures_at,
+                        "action": p.action, "price": p.price_at_predict} for p in self.engine.pending
+                       if p.symbol in syms][-200:]
+        for s in syms:
+            r = Memory.tail_jsonl(self.engine.memories[s].predictions_path(), limit)
+            for x in r:
+                x["symbol"] = s
+            per[s] = prediction_summary(r)
+            rows += r
+        rows.sort(key=lambda x: x.get("at", 0), reverse=True)
+        return {"rows": rows[:limit], "summary": per, "overall": prediction_summary(rows),
+                "pending": pending[::-1], "horizon_bars": self.cfg.horizon_bars, "bar_interval": self.cfg.bar_interval}
+
+    def learning(self) -> dict:
+        from .views import backups, model_detail
+        idx = self._index()
+        with self.lock:
+            models = {s: model_detail(s, m, self.engine, self.cfg, self.engine.memories[s])
+                      for s, m in self.engine.models.items()}
+        mem = self._mem()
+        return {"models": models, "backups": backups(mem),
+                "migrations": list(idx.rings["model_migrated"])[::-1],
+                "glm": list(idx.rings["glm_advice"])[::-1][:30],
+                "config": {"model_type": self.cfg.model_type, "nn_hidden": list(self.cfg.nn_hidden),
+                           "multi_timeframe": self.cfg.multi_timeframe, "learn_from_trades": self.cfg.learn_from_trades,
+                           "trade_lesson_weight": self.cfg.trade_lesson_weight, "horizon_bars": self.cfg.horizon_bars,
+                           "bar_interval": self.cfg.bar_interval, "accuracy_target": self.cfg.accuracy_target},
+                "journal_since": idx.first_ts}
+
+    def checks(self) -> dict:
+        from .views import checks_extra
+        return {"validate": self.validate(), **checks_extra(self._index()), "loop_errors": list(self.health.errors)[::-1]}
+
+    def equity(self) -> list[dict]:
+        from .views import read_equity
+        with self.lock:
+            self.engine.flush_logs()
+        return read_equity(self._mem())
+
+    def journal_query(self, limit: int, types: set[str] | None, q: str | None) -> list[dict]:
+        from .memory import Memory
+        from .views import journal_filter
+        return Memory.tail_jsonl(self._mem().journal_path, limit, journal_filter(types, q))
 
     def set_kill(self, on: bool, by: str, reason: str = "") -> dict:
         with self.lock:
@@ -207,6 +373,9 @@ class Controller:
             last_bar = {sym: (w[-1].ts if w else None) for sym, w in eng.windows.items()}
             pending = {sym: sum(1 for p in eng.pending if p.symbol == sym) for sym in cfg.symbols}
             stats = asdict(eng.stats)
+            decisions = dict(eng.last_decision)
+            gates = {sym: (lambda t: {"threshold": None if math.isinf(t[0]) else t[0], "gate": t[1]})(eng.effective_threshold(sym))
+                     for sym in eng.models}
         try:
             a = self.broker.get_account()
             account = {"equity": a.equity, "cash": a.cash, "buying_power": a.buying_power,
@@ -222,6 +391,7 @@ class Controller:
                      "last_bar_ts": last_bar, "errors": list(h.errors)},
             "control": self.control_view(), "kill_switch": self.kill_view(), "account": account,
             "accuracy": report, "models": models, "prices": prices, "pending": pending, "stats": stats,
+            "decisions": decisions, "gates": gates, "data_dir": str(cfg.data_dir),
         }
 
     def journal(self, limit: int) -> list[dict]:
@@ -258,9 +428,9 @@ class Controller:
         if self.cfg.lock_trading_until_proven:
             unlocked = [k for k, m in s["models"].items() if m.get("trading_unlocked")]
             add("Predictions proven (trading unlocked)", bool(unlocked),
-                (f"unlocked: {', '.join(unlocked)}; " if unlocked else "")
-                + "; ".join(f"{k} waiting: {', '.join(m.get('lock_reasons') or [])}"
-                            for k, m in s["models"].items() if not m.get("trading_unlocked")),
+                "; ".join(([f"unlocked: {', '.join(unlocked)}"] if unlocked else [])
+                          + [f"{k} waiting: {', '.join(m.get('lock_reasons') or [])}"
+                             for k, m in s["models"].items() if not m.get("trading_unlocked")]),
                 level=None if unlocked else "warn")
         lessons = sum(m.get("trade_lessons", 0) for m in s["models"].values())
         add("Learning from its trades", True,
@@ -319,10 +489,28 @@ def make_handler(ctl: Controller, token: str):
             try:
                 if u.path == "/api/status":
                     return self._send(200, ctl.status())
+                q = parse_qs(u.query)
+
+                def arg(name, default=None):
+                    return (q.get(name) or [default])[0]
                 if u.path == "/api/journal":
-                    q = parse_qs(u.query)
-                    limit = max(1, min(int((q.get("limit") or ["100"])[0]), 1000))
+                    limit = max(1, min(int(arg("limit", "100")), 2000))
+                    types = {t for t in (arg("type") or "").split(",") if t} or None
+                    if types or arg("q"):
+                        return self._send(200, ctl.journal_query(limit, types, arg("q")))
                     return self._send(200, ctl.journal(limit))
+                if u.path == "/api/trades":
+                    return self._send(200, ctl.trades())
+                if u.path == "/api/predictions":
+                    return self._send(200, ctl.predictions(arg("symbol"), max(10, min(int(arg("limit", "2000")), 20000))))
+                if u.path == "/api/learning":
+                    return self._send(200, ctl.learning())
+                if u.path == "/api/settings":
+                    return self._send(200, ctl.settings_view())
+                if u.path == "/api/checks":
+                    return self._send(200, ctl.checks())
+                if u.path == "/api/equity":
+                    return self._send(200, ctl.equity())
                 if u.path == "/api/validate":
                     return self._send(200, ctl.validate())
             except Exception as e:  # noqa: BLE001
@@ -352,6 +540,8 @@ def make_handler(ctl: Controller, token: str):
                     return self._send(200, ctl.close(str(sym) if sym else None, by))
                 if path == "/api/control/overrides":
                     return self._send(200, ctl.set_overrides(body, by))
+                if path == "/api/settings":
+                    return self._send(200, ctl.set_settings(body, by))
             except ValueError as e:
                 return self._send(400, {"error": str(e)})
             except Exception as e:  # noqa: BLE001

@@ -102,6 +102,69 @@ class Memory:
         return out[-limit:]
 
     # ------------------------------------------------------------------
+    # dashboard logs: graded predictions per coin, equity samples (bounded JSONL)
+    # ------------------------------------------------------------------
+    LOG_MAX_BYTES = 8_000_000   # past this, a log keeps its newest half
+
+    def predictions_path(self) -> Path:
+        return self.root / f"predictions_{self._symbol_key}.jsonl"
+
+    def equity_path(self) -> Path:
+        return self.root / "equity.jsonl"
+
+    def _append_lines(self, path: Path, rows: list[dict]) -> None:
+        try:
+            with open(path, "a", encoding="utf-8") as fh:
+                for r in rows:
+                    fh.write(json.dumps(r, default=str) + "\n")
+            if path.stat().st_size > self.LOG_MAX_BYTES:
+                lines = path.read_text(encoding="utf-8").splitlines()
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text("\n".join(lines[len(lines) // 2:]) + "\n", encoding="utf-8")
+                os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def append_predictions(self, rows: list[dict]) -> None:
+        self._append_lines(self.predictions_path(), rows)
+
+    def append_equity(self, rows: list[dict]) -> None:
+        self._append_lines(self.equity_path(), rows)
+
+    @staticmethod
+    def tail_jsonl(path: Path, limit: int, keep=None, max_bytes: int = 32_000_000) -> list[dict]:
+        """The newest `limit` rows of a JSONL file (oldest first), reading backwards so big files stay cheap.
+        `keep(row)` filters; reading stops after max_bytes."""
+        out: list[dict] = []
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return out
+        with open(path, "rb") as fh:
+            pos, rest, read = size, b"", 0
+            while pos > 0 and len(out) < limit and read < max_bytes:
+                step = min(1 << 20, pos)
+                pos -= step
+                fh.seek(pos)
+                chunk = fh.read(step) + rest
+                read += step
+                lines = chunk.split(b"\n")
+                rest = lines[0] if pos > 0 else b""
+                for line in reversed(lines[1:] if pos > 0 else lines):
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if keep is None or keep(row):
+                        out.append(row)
+                        if len(out) >= limit:
+                            break
+        out.reverse()
+        return out
+
+    # ------------------------------------------------------------------
     # rolling window memory per symbol
     # ------------------------------------------------------------------
     def window_path(self) -> Path:
@@ -184,7 +247,16 @@ class Memory:
             # F3 fix: schema-validate each restored prediction so a wrong-
             # shape/wrong-dim entry is discarded instead of crashing the
             # engine on its next on_bar.
-            if not isinstance(d, dict) or set(d.keys()) != set(_PENDING_KEYS.keys()):
+            if not isinstance(d, dict) or not set(_PENDING_KEYS) <= set(d) <= set(_PENDING_KEYS) | {"action", "threshold"}:
+                continue
+            extra = {}
+            try:  # optional, newer: what the bot did on that bar and the gate's threshold
+                if "action" in d:
+                    extra["action"] = str(d["action"])[:40]
+                if "threshold" in d:
+                    t = float(d["threshold"])
+                    extra["threshold"] = t if math.isfinite(t) else -1.0
+            except (TypeError, ValueError):
                 continue
             if not isinstance(d["symbol"], str):
                 continue
@@ -207,7 +279,7 @@ class Memory:
                     continue
             except (TypeError, ValueError):
                 continue
-            out.append(d)
+            out.append({**{k: d[k] for k in _PENDING_KEYS}, **extra})
         return out
 
     # ------------------------------------------------------------------
