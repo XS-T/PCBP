@@ -46,6 +46,8 @@ class PendingPrediction:
     price_at_predict: float
     matures_at: float
     horizon_bars: int
+    action: str = ""          # what the bot did on this bar (buy, hold, locked, vetoed…), for the predictions log
+    threshold: float = 0.0    # the trade gate's threshold at the time (-1 = no edge yet, i.e. infinite)
 
 
 @dataclass
@@ -85,6 +87,11 @@ class TradingEngine:
         self._persist_counter = 0
         self.open_trades: dict[str, dict] = {}   # entry of each open bot position (for trade lessons)
         self._locked: dict[str, bool] = {}       # last journaled lock state per coin
+        # for the dashboard: graded predictions and equity samples, buffered and written at the persist step
+        self.graded: dict[str, list[dict]] = {}
+        self.last_decision: dict[str, dict] = {}
+        self.equity_points: list[dict] = []
+        self._last_equity_ts = 0.0
         # inputs: its own bars' 12 features, plus the multi-timeframe view (5m..1d) when on
         self.n_inputs = FEATURE_DIM + (MTF_DIM if config.multi_timeframe else 0)
         self.mtf: dict[str, MultiTimeframe] = {}
@@ -172,6 +179,7 @@ class TradingEngine:
             mem.save_pending(
                 [asdict(p) for p in self.pending if p.symbol == symbol]
             )
+            self.flush_logs()
 
         self.stats.last_action = action["action"]
         return {"symbol": symbol, "events": events, **action}
@@ -189,6 +197,11 @@ class TradingEngine:
                 res = model.update(self._inputs(p.features, model), actual)
                 if res is not None:
                     out.append({**res, "symbol": symbol})
+                    thr = p.threshold
+                    self.graded.setdefault(symbol, []).append({
+                        "ts": p.ts, "at": bar.ts, "pred": p.predicted_return, "actual": actual, "hit": res["hit"],
+                        "price": p.price_at_predict, "price_out": bar.close, "action": p.action,
+                        "thr": None if (thr < 0 or not math.isfinite(thr)) else thr})
             else:
                 keep.append(p)
         self.pending = keep
@@ -196,6 +209,29 @@ class TradingEngine:
 
     # ------------------------------------------------------------------
     def _predict_and_trade(self, symbol: str, bar: Bar) -> dict[str, Any]:
+        """Predict and act, then note what was decided (on the pending prediction and for the dashboard)."""
+        n_before = len(self.pending)
+        res = self._predict_and_trade_inner(symbol, bar)
+        if len(self.pending) > n_before:
+            thr, gate = self.effective_threshold(symbol)
+            p = self.pending[-1]
+            p.action, p.threshold = str(res.get("action", "")), (float(thr) if math.isfinite(thr) else -1.0)
+            self.last_decision[symbol] = {
+                "ts": bar.ts, "price": bar.close, "predicted_return": p.predicted_return, "action": p.action,
+                "threshold": None if math.isinf(thr) else thr, "gate": gate, "reasons": res.get("reasons") or []}
+        return res
+
+    def flush_logs(self) -> None:
+        """Write buffered graded predictions and equity samples (called at the persist step and on exit)."""
+        for sym, rows in self.graded.items():
+            if rows:
+                self.memories[sym].append_predictions(rows)
+                rows.clear()
+        if self.equity_points and self.memories:
+            next(iter(self.memories.values())).append_equity(self.equity_points)
+            self.equity_points.clear()
+
+    def _predict_and_trade_inner(self, symbol: str, bar: Bar) -> dict[str, Any]:
         model = self.models[symbol]
         window = self.windows[symbol]
         feats = build_features(window)
@@ -230,6 +266,9 @@ class TradingEngine:
             return {"action": "no_account", "predicted_return": pred}
 
         self.risk.observe_equity(acct.equity)
+        if bar.ts - self._last_equity_ts >= 300 and math.isfinite(acct.equity):
+            self._last_equity_ts = bar.ts
+            self.equity_points.append({"ts": bar.ts, "equity": acct.equity, "cash": getattr(acct, "cash", None)})
         position = acct.position(symbol)
         open_positions = sum(1 for q in acct.positions.values() if q > 1e-9)
 

@@ -208,6 +208,11 @@ def _run_loop(cfg, engine, broker, glm, args, offline: bool = False) -> int:
             ctl.wake.clear()
     except KeyboardInterrupt:
         print("\n[pcbp] interrupted — persisting memory before exit")
+    try:
+        with ctl.lock:
+            engine.flush_logs()
+    except Exception:  # noqa: BLE001
+        pass
     if api is not None:
         api.shutdown()
     report = engine.accuracy_report()
