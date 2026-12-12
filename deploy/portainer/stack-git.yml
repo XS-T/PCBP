@@ -1,0 +1,49 @@
+# Portainer stack — build from Git repository, dashboard on a port
+# Portainer > Stacks > Add stack > Repository · Compose path: deploy/portainer/stack-git.yml
+# Full guide: deploy/README.md
+services:
+  pcbp:
+    build:
+      context: ../..          # repo root (Portainer clones the repo and builds the Dockerfile there)
+      dockerfile: Dockerfile
+    image: pcbp:latest
+    container_name: pcbp
+    restart: unless-stopped
+    environment:
+      # --- set these in Portainer: Stack > Environment variables (or "Load variables from .env file") ---
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in the stack environment variables}
+      SECRET_KEY: ${SECRET_KEY:-}
+      ALPACA_PAPER_KEY: ${ALPACA_PAPER_KEY:?Set ALPACA_PAPER_KEY (Alpaca paper API key)}
+      ALPACA_PAPER_SECRET: ${ALPACA_PAPER_SECRET:?Set ALPACA_PAPER_SECRET}
+      ALPACA_LIVE_KEY: ${ALPACA_LIVE_KEY:-}
+      ALPACA_LIVE_SECRET: ${ALPACA_LIVE_SECRET:-}
+      DATA_SOURCE: ${DATA_SOURCE:-alpaca}
+      SESSION_HOURS: ${SESSION_HOURS:-12}
+      TZ: ${TZ:-America/Chicago}
+      # --- fixed for the container ---
+      HOST: 0.0.0.0
+      PORT: "8000"
+      DATA_DIR: /data
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    ports:
+      - "${BOT_PORT:-8000}:8000"      # dashboard at http://<server-ip>:BOT_PORT
+    networks: [bots]   # private network shared with the other bots (no Traefik)
+    volumes:
+      - pcbp-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+volumes:
+  pcbp-data:
+
+networks:
+  bots:
+    name: bots   # fixed name: CPTB, PCBP and the Predictions Bot hub can reach each other by service name

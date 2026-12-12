@@ -1,49 +1,24 @@
-# PCBP stack (repo on the host, builds locally). See docs/deploy-docker.md.
-#
-#   1. cp .env.example .env → add your Alpaca paper keys (optional: empty keys
-#      run the offline simulator). Keep comments on their own lines — inline
-#      comments after "KEY=" become the key's VALUE through compose's env_file
-#      parser (NEX-38 class bug).
-#   2. docker compose up -d --build
-#
-# No Traefik: PCBP runs on the private "bots" Docker network shared with CPTB
-# and the Predictions Bot hub. The dashboard has NO built-in auth, so it is
-# published on 127.0.0.1 only (reach it with an SSH tunnel), and through the
-# hub's login when all bots run together (XS-T/Predictions-Bot, /pcbp/).
-
-name: pcbp
-
+# Plain Docker Compose (any Linux box / VPS). For Portainer use the files in deploy/ — see deploy/README.md.
 services:
-  app:
-    build:
-      context: .
-    image: pcbp/pcbp:latest
+  bot:
+    build: .
+    image: pcbp:latest
+    container_name: pcbp
     restart: unless-stopped
     env_file: .env
     environment:
-      # environment: wins over env_file → the container can never inherit a
-      # stray value from an unedited or commented .env.
-      PCBP_ROLE: all
-      PCBP_OFFLINE: auto
-      PCBP_DASHBOARD_HOST: 0.0.0.0        # binds all interfaces inside the container; only loopback is published
-      PCBP_DASHBOARD_PORT: "8501"
-      PCBP_CONFIG: /app/config/config.yaml
-      PCBP_DATA_DIR: /app/data
-    ports:
-      - "127.0.0.1:8501:8501"             # loopback only: the dashboard has no auth
+      HOST: 0.0.0.0
+      DATA_DIR: /data
+    networks: [bots]   # private network shared with the other bots (no Traefik)
     volumes:
-      - pcbp_data:/app/data               # journal, model checkpoints, risk latch — back this up
-      - ./config.yaml:/app/config/config.yaml:ro
-    networks: [bots]
-    read_only: true
-    tmpfs: [/tmp]
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+      - pcbp-data:/data      # named volume: works with the container's non-root user
+    # Localhost only. Use an SSH tunnel, or run all bots behind the Predictions Bot hub (HTTPS via its Traefik).
+    ports:
+      - "127.0.0.1:8000:8000"
+
+volumes:
+  pcbp-data:
 
 networks:
   bots:
-    name: bots                  # fixed name: CPTB, PCBP and the Predictions Bot hub reach each other by service name
-
-volumes:
-  pcbp_data:
-    name: pcbp_data             # fixed name: same data whatever the stack is called (CLI or Portainer)
+    name: bots   # fixed name: CPTB, PCBP and the Predictions Bot hub can reach each other by service name

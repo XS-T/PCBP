@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PCBP · Login</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="login-wrap">
+  <form class="card login" id="f">
+    <h1>PCBP</h1>
+    <p class="muted" style="margin:0 0 16px">Sign in to the control panel</p>
+    <div class="field" style="margin-bottom:10px"><label>Username</label><input id="u" autocomplete="username" required></div>
+    <div class="field" style="margin-bottom:14px"><label>Password</label><input id="p" type="password" autocomplete="current-password" required></div>
+    <button class="btn primary" style="width:100%">Sign in</button>
+    <p id="err" class="neg" style="min-height:20px;margin:10px 0 0"></p>
+  </form>
+</div>
+<script>
+const BASE = document.querySelector('meta[name="base-path"]')?.content || '';
+document.getElementById('f').onsubmit = async (e) => {
+  e.preventDefault();
+  const r = await fetch(BASE + '/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({username: u.value, password: p.value})});
+  if (r.ok) location.href = BASE + '/';
+  else document.getElementById('err').textContent = (await r.json()).detail || 'Login failed';
+};
+</script>
+</body>
+</html>
