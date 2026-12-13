@@ -745,6 +745,8 @@ def validate(user: User = Auth):
         add("Memory", lim is None or peak is None or peak < 0.85 * lim,
             (f"peak {peak:.0f} MB of {lim:.0f} MB limit" if lim and peak else f"peak {peak or 0:.0f} MB, no limit set")
             + f" · up {rt['uptime_s'] / 3600:.1f}h", warn=True)
+    if runtime.LAST_UNCLEAN and rt["uptime_s"] < 86400:
+        add("Restarts", False, runtime.LAST_UNCLEAN, warn=True)
     es = engine.status
     tick_age = nowt - es["last_tick"] if es.get("last_tick") else None
     starting = rt["uptime_s"] < 600 and tick_age is None  # just started: first sync can take minutes
