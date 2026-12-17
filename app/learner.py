@@ -33,6 +33,8 @@ from .market_data import BENCH, load_candles
 from .models import GBM, Ensemble, NeuralNet, best_blend_weight
 from .reality import bad_ranges, feature_ranges
 
+FEATURE_SET = set(FEATURES)
+
 META_FEATURES = ["prob", "atr_pct", "vol_ratio", "rsi14", "btc_r24", "ema50_d", "r24", "vol_z"]
 
 
@@ -114,7 +116,13 @@ class Brain:
         if not frames:
             return pd.DataFrame()
         data = pd.concat(frames, ignore_index=True)
-        return data.dropna(subset=FEATURES[:20])  # warm-up rows; the models handle remaining NaNs
+        del frames
+        data = data.dropna(subset=FEATURES[:20])  # warm-up rows; the models handle remaining NaNs
+        # model inputs as float32: half the memory for years of candles x every candle size (the models work in
+        # their own precision; these are ratios and z-scores, not prices)
+        feat = [c for c in data.columns if c in FEATURE_SET and data[c].dtype == np.float64]
+        data[feat] = data[feat].astype(np.float32)
+        return data
 
     def prediction_gate(self, settings=None) -> dict:
         """Are the predictions good enough for trade data to start teaching? Checked before every training run
@@ -224,6 +232,9 @@ class Brain:
             if len(trades):
                 data = pd.concat([data, trades], ignore_index=True)
             labeled = data.dropna(subset=["y"]).sort_values("ts").reset_index(drop=True)
+            del data  # the labelled copy is all that's used from here; free the rest before fitting
+            f32 = [c for c in labeled.columns if c in FEATURE_SET and labeled[c].dtype == np.float64]
+            labeled[f32] = labeled[f32].astype(np.float32)  # trade rows came in as float64
             n_trade_rows = int((labeled["source"] != "candle").sum())
             if len(labeled) < 2000:
                 msg = f"Not enough data to train ({len(labeled)} rows). Let it backfill first."

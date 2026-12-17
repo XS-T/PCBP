@@ -3,7 +3,7 @@ FROM python:3.12-slim
 LABEL org.opencontainers.image.title="pcbp" \
       org.opencontainers.image.description="Self-learning crypto trading bot for Alpaca with a web dashboard"
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2 \
     HOST=0.0.0.0 PORT=8000 DATA_DIR=/data
 
 WORKDIR /app
